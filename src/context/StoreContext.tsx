@@ -158,11 +158,16 @@ interface StoreContextType {
   deleteCategory: (name: string) => Promise<boolean>;
   saveCategoriesToSheets: (cats: string[]) => Promise<boolean>;
 
-  // Server-Verified Admin Auth Session
+  // Server & Apps Script Verified Admin Auth Session
   adminAuthStatus: AdminAuthStatus | null;
   isAdminAuthenticated: boolean;
   adminUsername: string;
   refreshAdminAuthStatus: () => Promise<AdminAuthStatus | null>;
+  submitAdminAuth: (
+    mode: 'claim' | 'login',
+    username: string,
+    password: string
+  ) => Promise<{ success: boolean; message?: string; username?: string }>;
   completeAdminLogin: (token: string, username: string) => Promise<void>;
   logoutAdmin: () => Promise<void>;
   changeAdminCredentials: (currentPassword: string, newUsername: string, newPassword: string) => Promise<{ success: boolean; message: string }>;
@@ -274,26 +279,69 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [adminUsername, setAdminUsername] = useState<string>('admin');
   const orderSubmissionGuardRef = useRef<number>(0);
 
+  const isExpressJsonResponse = (res: Response): boolean => {
+    if (res.status === 404 || res.status === 405) return false;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    return Boolean(ct && ct.includes('application/json'));
+  };
+
   const refreshAdminAuthStatus = async (): Promise<AdminAuthStatus | null> => {
+    const cfg = AppsScriptService.getConfig();
+    let expressReachable = false;
+    let expressStatus: AdminAuthStatus | null = null;
+
     try {
       const res = await fetch('/api/admin/auth/status');
-      if (res.ok) {
+      if (isExpressJsonResponse(res) && res.ok) {
+        expressReachable = true;
         const data = await res.json();
-        const statusObj: AdminAuthStatus = {
+        expressStatus = {
           configured: Boolean(data.configured),
           hasEnvPasscode: Boolean(data.hasEnvPasscode),
           usernameHint: data.usernameHint || 'admin',
         };
-        setAdminAuthStatus(statusObj);
-        if (!getAdminToken() && statusObj.usernameHint) {
-          setAdminUsername(statusObj.usernameHint);
-        }
-        return statusObj;
       }
     } catch {
-      // ignore auth status poll errors
+      // ignore offline / static host error
     }
-    return null;
+
+    if (expressReachable && expressStatus) {
+      // If Express is not configured yet, check whether Google Sheets already has configured admin auth
+      if (!expressStatus.configured && cfg.webAppUrl) {
+        const gasStatus = await AppsScriptService.getAdminAuthStatus(cfg.webAppUrl).catch(() => null);
+        if (gasStatus && !gasStatus.legacyUnsupported && gasStatus.configured) {
+          expressStatus = {
+            configured: true,
+            hasEnvPasscode: false,
+            usernameHint: gasStatus.usernameHint || expressStatus.usernameHint || 'admin',
+          };
+        }
+      }
+      setAdminAuthStatus(expressStatus);
+      if (!getAdminToken() && expressStatus.usernameHint) {
+        setAdminUsername(expressStatus.usernameHint);
+      }
+      return expressStatus;
+    }
+
+    // Static host fallback (GitHub Pages): check Google Apps Script directly
+    const gasStatus = await AppsScriptService.getAdminAuthStatus(cfg.webAppUrl).catch(() => null);
+    const fallbackStatus: AdminAuthStatus = gasStatus
+      ? {
+          configured: Boolean(gasStatus.configured),
+          hasEnvPasscode: false,
+          usernameHint: gasStatus.usernameHint || settings.adminUsername || 'admin',
+        }
+      : {
+          configured: false,
+          hasEnvPasscode: false,
+          usernameHint: settings.adminUsername || 'admin',
+        };
+    setAdminAuthStatus(fallbackStatus);
+    if (!getAdminToken() && fallbackStatus.usernameHint) {
+      setAdminUsername(fallbackStatus.usernameHint);
+    }
+    return fallbackStatus;
   };
 
   // Trigger notification when data is loaded for the first time
@@ -659,6 +707,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchAdminStoreData = async () => {
     const token = getAdminToken();
     if (!token) return;
+    if (token.startsWith('gas.')) {
+      // Static GitHub Pages session verified via Apps Script: fetch live orders directly
+      const cfg = AppsScriptService.getConfig();
+      if (cfg.webAppUrl) {
+        const gasOrders = await AppsScriptService.fetchOrders(cfg.webAppUrl).catch(() => []);
+        if (gasOrders.length > 0) {
+          setOrders((prev) => {
+            const byId = new Map<string, Order>();
+            for (const o of gasOrders) {
+              if (o?.id) byId.set(o.id, o);
+            }
+            for (const o of prev) {
+              if (o?.id && !byId.has(o.id)) byId.set(o.id, o);
+            }
+            return Array.from(byId.values());
+          });
+        }
+      }
+      return;
+    }
+
     try {
       const res = await fetch('/api/admin/store', {
         headers: { Authorization: `Bearer ${token}` },
@@ -704,9 +773,95 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     refreshFromAppsScript();
   };
 
+  const submitAdminAuth = async (
+    mode: 'claim' | 'login',
+    username: string,
+    password: string
+  ): Promise<{ success: boolean; message?: string; username?: string }> => {
+    const cleanUser = username.trim() || 'admin';
+    const cfg = AppsScriptService.getConfig();
+
+    // 1. Try Express backend first when available
+    try {
+      const endpoint = mode === 'claim' ? '/api/admin/auth/claim' : '/api/admin/auth/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password }),
+      });
+
+      if (isExpressJsonResponse(res)) {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.token) {
+          const finalUser = data.username || cleanUser;
+          await completeAdminLogin(data.token, finalUser);
+
+          // Sync password hash to Google Sheets cleanly so static GitHub Pages login matches
+          if (cfg.webAppUrl) {
+            if (mode === 'claim') {
+              AppsScriptService.claimAdminCredentials(cfg.webAppUrl, finalUser, password).catch(() => {});
+            } else {
+              AppsScriptService.getAdminAuthStatus(cfg.webAppUrl)
+                .then((gasSt) => {
+                  if (gasSt && !gasSt.legacyUnsupported && !gasSt.configured) {
+                    AppsScriptService.claimAdminCredentials(cfg.webAppUrl, finalUser, password).catch(() => {});
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+
+          return { success: true, username: finalUser };
+        }
+
+        // If Express DB isn't claimed yet (409) while Google Sheets IS configured, verify via Sheets and sync Express
+        if (mode === 'login' && res.status === 409 && cfg.webAppUrl) {
+          const gasLogin = await AppsScriptService.verifyAdminLogin(cfg.webAppUrl, cleanUser, password);
+          if (gasLogin.success) {
+            const claimSync = await fetch('/api/admin/auth/claim', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: gasLogin.username || cleanUser, password }),
+            });
+            const claimData = await claimSync.json().catch(() => ({}));
+            if (claimSync.ok && claimData?.token) {
+              await completeAdminLogin(claimData.token, claimData.username || cleanUser);
+              return { success: true, username: claimData.username || cleanUser };
+            }
+          }
+          return { success: false, message: gasLogin.message || data?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!' };
+        }
+
+        return { success: false, message: data?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!' };
+      }
+    } catch {
+      // Network error or static host: continue to Google Apps Script fallback
+    }
+
+    // 2. Direct Google Apps Script Auth (Static GitHub Pages deployment)
+    if (mode === 'claim') {
+      const claimRes = await AppsScriptService.claimAdminCredentials(cfg.webAppUrl, cleanUser, password);
+      if (claimRes.success && claimRes.token) {
+        await completeAdminLogin(claimRes.token, claimRes.username || cleanUser);
+        return { success: true, username: claimRes.username || cleanUser, message: claimRes.message };
+      }
+      return { success: false, message: claimRes.message || 'تعذر تفعيل بيانات الأدمن في Google Sheets' };
+    }
+
+    const gasVerify = await AppsScriptService.verifyAdminLogin(cfg.webAppUrl, cleanUser, password);
+    if (gasVerify.success && gasVerify.token) {
+      await completeAdminLogin(gasVerify.token, gasVerify.username || cleanUser);
+      return { success: true, username: gasVerify.username || cleanUser };
+    }
+    if (gasVerify.needsSetup) {
+      await refreshAdminAuthStatus();
+    }
+    return { success: false, message: gasVerify.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!' };
+  };
+
   const logoutAdmin = async () => {
     const token = getAdminToken();
-    if (token) {
+    if (token && !token.startsWith('gas.')) {
       fetch('/api/admin/auth/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -726,47 +881,93 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, message: 'يرجى إدخال اسم المستخدم الجديد وكلمة المرور الجديدة' };
     }
 
-    try {
-      const res = await fetch('/api/admin/auth/change-password', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAdminAuthHeaders(),
-        },
-        body: JSON.stringify({
-          currentPassword,
-          newUsername: newUsername.trim(),
-          newPassword: newPassword.trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.status === 'error') {
-        return { success: false, message: data?.message || 'تعذر تحديث بيانات دخول الأدمن' };
-      }
+    const cleanNewUser = newUsername.trim();
+    const cleanNewPass = newPassword.trim();
+    const cfg = AppsScriptService.getConfig();
+    const activeToken = getAdminToken() || '';
+    const useExpress = Boolean(activeToken && !activeToken.startsWith('gas.'));
 
-      const finalUsername = data.username || newUsername.trim();
-      if (data.token) {
-        setAdminSession(data.token, finalUsername);
-      }
-      setAdminUsername(finalUsername);
-      setSettings((prev) => ({
-        ...prev,
-        adminUsername: finalUsername,
-      }));
-      await refreshAdminAuthStatus();
+    if (useExpress) {
+      try {
+        const res = await fetch('/api/admin/auth/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAdminAuthHeaders(),
+          },
+          body: JSON.stringify({
+            currentPassword,
+            newUsername: cleanNewUser,
+            newPassword: cleanNewPass,
+          }),
+        });
 
-      const cfg = AppsScriptService.getConfig();
-      if (cfg.webAppUrl) {
-        AppsScriptService.saveAdminCredentials(cfg.webAppUrl, finalUsername).catch(() => {});
-      }
+        if (isExpressJsonResponse(res)) {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data?.status === 'error') {
+            return { success: false, message: data?.message || 'تعذر تحديث بيانات دخول الأدمن' };
+          }
 
-      return {
-        success: true,
-        message: 'تم تشفير وتحديث بيانات دخول الأدمن في الخادم بنجاح!',
-      };
-    } catch (err: any) {
-      return { success: false, message: err?.message || 'حدث خطأ أثناء الاتصال بالخادم' };
+          const finalUsername = data.username || cleanNewUser;
+          if (data.token) {
+            setAdminSession(data.token, finalUsername);
+          }
+          setAdminUsername(finalUsername);
+          setSettings((prev) => ({
+            ...prev,
+            adminUsername: finalUsername,
+          }));
+          await refreshAdminAuthStatus();
+
+          // Sync the updated password hash to Google Sheets as well!
+          if (cfg.webAppUrl) {
+            const gasSync = await AppsScriptService.saveAdminCredentials(cfg.webAppUrl, finalUsername, {
+              currentPassword,
+              newPassword: cleanNewPass,
+            });
+            if (!gasSync.success) {
+              return {
+                success: true,
+                message: `تم تحديث كلمة المرور على الخادم بنجاح، لكن لم تصل لـ Google Sheets (${gasSync.message || 'تأكد من نشر أحدث كود Apps Script'}).`,
+              };
+            }
+          }
+
+          return {
+            success: true,
+            message: 'تم تشفير وتحديث بيانات دخول الأدمن في الخادم وGoogle Sheets معاً بنجاح!',
+          };
+        }
+      } catch (err: any) {
+        // Fall through to Google Apps Script below if static host
+        console.warn('Express change-password unavailable, using Google Sheets directly:', err);
+      }
     }
+
+    // Static host (GitHub Pages) or GAS token session: update directly in Google Sheets
+    const gasRes = await AppsScriptService.saveAdminCredentials(cfg.webAppUrl, cleanNewUser, {
+      currentPassword,
+      newPassword: cleanNewPass,
+    });
+    if (!gasRes.success) {
+      return { success: false, message: gasRes.message || 'تعذر تحديث بيانات الدخول في Google Sheets' };
+    }
+
+    const finalUsername = gasRes.username || cleanNewUser;
+    if (gasRes.token) {
+      setAdminSession(gasRes.token, finalUsername);
+    }
+    setAdminUsername(finalUsername);
+    setSettings((prev) => ({
+      ...prev,
+      adminUsername: finalUsername,
+    }));
+    await refreshAdminAuthStatus();
+
+    return {
+      success: true,
+      message: gasRes.message || 'تم تحديث وحفظ كلمة المرور الجديدة في Google Sheets بنجاح!',
+    };
   };
 
   // Fetch live store data from backend API (/api/store) and optionally Google Apps Script
@@ -2063,6 +2264,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isAdminAuthenticated,
         adminUsername,
         refreshAdminAuthStatus,
+        submitAdminAuth,
         completeAdminLogin,
         logoutAdmin,
         changeAdminCredentials,

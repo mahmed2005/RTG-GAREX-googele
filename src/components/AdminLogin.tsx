@@ -8,7 +8,7 @@ interface AdminLoginProps {
 }
 
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel }) => {
-  const { adminAuthStatus, refreshAdminAuthStatus, completeAdminLogin } = useStore();
+  const { adminAuthStatus, refreshAdminAuthStatus, submitAdminAuth } = useStore();
   const [username, setUsername] = useState(adminAuthStatus?.usernameHint || 'admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -37,7 +37,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
 
     if (isSetupMode) {
       if (password.length < 6) {
-        setError('يجب أن تتكون كلمة المرور من 6 أحرف أو أرقام على الأقل');
+        setError('يجب أن تتكون كلمة المرور من 6 أحرف أو أرقام على الأقل (مثال: محمد123 أو 123456)');
         return;
       }
       if (password !== confirmPassword) {
@@ -48,30 +48,27 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
 
     setLoading(true);
     try {
-      const endpoint = isSetupMode ? '/api/admin/auth/claim' : '/api/admin/auth/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: cleanUser, password }),
-      });
-      const data = await res.json().catch(() => ({}));
+      const result = await submitAdminAuth(
+        isSetupMode ? 'claim' : 'login',
+        cleanUser,
+        password
+      );
 
-      if (!res.ok || !data?.token) {
-        setError(data?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!');
+      if (!result.success) {
+        setError(result.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!');
         return;
       }
 
-      await completeAdminLogin(data.token, data.username || cleanUser);
       onLoginSuccess();
     } catch {
-      setError('تعذر الاتصال بالخادم للتحقق من الصلاحيات. حاول مجدداً.');
+      setError('تعذر الاتصال للتحقق من الصلاحيات. تأكد من رابط Google Apps Script ثم حاول مجدداً.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12">
+    <div dir="rtl" className="min-h-[85vh] flex items-center justify-center px-4 py-12 text-right">
       <div className="max-w-md w-full bg-[#12141e] border border-white/10 rounded-3xl p-8 shadow-2xl relative overflow-hidden">
         {/* Ambient Top Glow */}
         <div className="absolute -top-24 -right-24 w-48 h-48 bg-red-600/20 rounded-full blur-3xl pointer-events-none" />
@@ -90,13 +87,13 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
           </h2>
           <p className="text-xs text-slate-400 leading-relaxed">
             {isSetupMode
-              ? 'الإعداد الأولي: قم بتعيين اسم المستخدم وكلمة المرور المشفرة لحماية لوحة التحكم عبر الخادم.'
-              : 'صفحة خاصة بالمسؤولين فقط — يتم التحقق وتشفير الجلسة مباشرة عبر الخادم.'}
+              ? 'الإعداد الأولي: قم بتعيين اسم المستخدم وكلمة المرور المشفرة (6 أحرف فأكثر) لحفظها في المتجر وGoogle Sheets.'
+              : 'صفحة خاصة بالمسؤولين فقط — يتم التحقق وتشفير الجلسة مع الخادم وGoogle Sheets.'}
           </p>
         </div>
 
         {error && (
-          <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2 animate-shake">
+          <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2 animate-shake text-right">
             <ShieldAlert className="w-4 h-4 flex-shrink-0" />
             <span>{error}</span>
           </div>
@@ -105,17 +102,18 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
         <form onSubmit={handleSubmit} className="space-y-4 relative z-10">
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
-              اسم المستخدم (Username)
+              اسم المستخدم
             </label>
             <div className="relative">
               <input
                 id="admin-login-username"
                 type="text"
+                dir="rtl"
                 required
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="اسم المستخدم"
+                placeholder="مثال: admin أو الأدمن"
                 className="w-full bg-[#181b27] border border-white/10 rounded-xl py-3 px-4 pr-10 text-white text-sm outline-none focus:border-red-500/50 focus:ring-1 focus:ring-red-500/50 transition-all text-right"
               />
               <User className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3 pointer-events-none" />
@@ -124,12 +122,13 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
 
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
-              {isSetupMode ? 'كلمة المرور الجديدة (6 أحرف فأكثر)' : 'كلمة المرور (Password)'}
+              {isSetupMode ? 'كلمة المرور الجديدة (6 أحرف أو أرقام فأكثر)' : 'كلمة المرور'}
             </label>
             <div className="relative">
               <input
                 id="admin-login-password"
                 type="password"
+                dir="rtl"
                 required
                 autoComplete={isSetupMode ? 'new-password' : 'current-password'}
                 value={password}
@@ -150,6 +149,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
                 <input
                   id="admin-login-confirm-password"
                   type="password"
+                  dir="rtl"
                   required
                   autoComplete="new-password"
                   value={confirmPassword}
@@ -190,7 +190,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
             <ArrowRight className="w-3.5 h-3.5" />
             <span>العودة للمتجر</span>
           </button>
-          <span className="text-[11px] text-slate-500">Server-Verified Auth</span>
+          <span className="text-[11px] text-slate-500">حماية موثقة ومتزامنة</span>
         </div>
       </div>
     </div>

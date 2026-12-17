@@ -2613,16 +2613,16 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB 6: ADMIN SECURITY & CREDENTIALS */}
         {activeTab === 'admin_security' && (
-          <div className="space-y-6 animate-fadeIn">
+          <div dir="rtl" className="space-y-6 animate-fadeIn text-right">
             <div className="bg-[#12141e] border border-white/10 rounded-3xl p-6 shadow-xl space-y-6">
               {/* Header */}
               <div className="pb-4 border-b border-white/10">
                 <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                  <KeyRound className="w-5 h-5 text-emerald-400" />
-                  <span>التحكم في بيانات وتسجيل دخول الأدمن (Google Sheets)</span>
+                  <KeyRound className="w-5 h-5 text-emerald-400 flex-shrink-0" />
+                  <span>أمان وحماية حساب الأدمن (المتزامن مع Google Sheets)</span>
                 </h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  يمكنك تعديل اسم المستخدم وكلمة المرور الخاصة بلوحة التحكم وحفظها مباشرة في جدول Google Sheets لتسجيل الدخول بها بأمان تام.
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  يمكنك تعديل اسم المستخدم وكلمة المرور الخاصة بلوحة التحكم (6 أحرف أو أرقام على الأقل) ليتم تشفيرها وحفظها في الخادم وفي جدول Google Sheets معاً، مما يضمن عمل الدخول على الموقع الأساسي (GitHub) ولوحة المعاينة بنفس البيانات.
                 </p>
               </div>
 
@@ -2633,57 +2633,58 @@ export const AdminDashboard: React.FC = () => {
                     <ShieldCheck className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-xs font-bold text-white">جلسة الأدمن المحمية بالخادم (Server Auth)</h4>
+                    <h4 className="text-xs font-bold text-white">جلسة الأدمن المحمية والمُشفرة</h4>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      اسم المستخدم النشط: <strong className="text-emerald-400 font-mono">{adminUsername || 'admin'}</strong>
+                      اسم المستخدم النشط: <strong className="text-emerald-400">{adminUsername || 'admin'}</strong>
                     </p>
                   </div>
                 </div>
                 <span className="text-[10px] px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold">
-                  {adminAuthStatus?.configured ? 'مُشفّر عبر الخادم (Scrypt + Bearer)' : 'مُفعل عبر الخادم'}
+                  {adminAuthStatus?.configured ? 'مُفعل ومُشفر عبر السحابة' : 'مُفعل'}
                 </span>
               </div>
 
-              {/* Apps Script Secret Hardening Info */}
+              {/* Apps Script Sync & Security Info */}
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-2 text-xs text-amber-200 leading-relaxed">
                 <div className="flex items-center gap-2 font-bold text-amber-300">
                   <Lock className="w-4 h-4 flex-shrink-0" />
-                  <span>حماية عمليات Google Apps Script الإدارية (RTG_APPS_SCRIPT_SECRET)</span>
+                  <span>مزامنة الأمان بين الموقع المباشر وGoogle Sheets</span>
                 </div>
                 <p>
-                  تُرسل جميع أوامر الإدارة إلى Google Apps Script عبر الخادم (<code dir="ltr" className="font-mono text-white">/api/apps-script-proxy</code>) ويتم حقن رمز الحماية <code dir="ltr" className="font-mono text-white">APPS_SCRIPT_SECRET</code> من الخادم دون كشفه نهائياً في المتصفح.
+                  عند حفظ اسم المستخدم وكلمة المرور هنا، يتم تخزين تجزئة مشفرة (Hash) داخل خصائص Google Apps Script وتحديث ورقة «إعدادات المتجر» تلقائياً دون كشف كلمة المرور.
                 </p>
                 <p className="text-[11px] text-amber-200/80">
-                  لتفعيل التحقق داخل Google Apps Script: أضف <code dir="ltr" className="font-mono text-white">APPS_SCRIPT_SECRET</code> في ملف البيئة بالخادم، وأضف نفس القيمة باسم <code dir="ltr" className="font-mono text-white">RTG_APPS_SCRIPT_SECRET</code> داخل Script Properties في مشروع Apps Script.
+                  في حال نسيت كلمة المرور مستقبلاً، يمكنك إعادة ضبطها مباشرة من داخل ملف Google Sheets عبر القائمة العلوية: ⚡ RTG Gear X ← 🔑 تهيئة / إعادة ضبط كلمة مرور الأدمن.
                 </p>
               </div>
 
               {/* Edit Credentials Form */}
-              <form onSubmit={handleSaveAdminCredentials} className="bg-[#151824] border border-white/10 rounded-3xl p-5 sm:p-6 space-y-5">
-                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-red-500" />
+              <form onSubmit={handleSaveAdminCredentials} dir="rtl" className="bg-[#151824] border border-white/10 rounded-3xl p-5 sm:p-6 space-y-5 text-right">
+                <h3 className="text-xs font-bold text-slate-200 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-red-500 flex-shrink-0" />
                   <span>تعديل اسم المستخدم وكلمة المرور الجديدة</span>
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Current Admin Username */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
                       اسم المستخدم الحالي للتأكيد
                     </label>
                     <input
                       type="text"
+                      dir="rtl"
                       value={currentAdminUser}
                       onChange={(e) => setCurrentAdminUser(e.target.value)}
                       placeholder="admin"
-                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-red-500 focus:outline-none"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs text-right focus:border-red-500 focus:outline-none"
                     />
                   </div>
 
                   {/* Current Admin Password */}
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-bold text-slate-300">
+                      <label className="text-xs font-bold text-slate-300 text-right">
                         كلمة المرور الحالية للتأكيد *
                       </label>
                       <button
@@ -2697,34 +2698,36 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                     <input
                       type={showCurrentPass ? 'text' : 'password'}
+                      dir="rtl"
                       required
                       value={currentAdminPass}
                       onChange={(e) => setCurrentAdminPass(e.target.value)}
                       placeholder="أدخل كلمة المرور الحالية"
-                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-red-500 focus:outline-none font-mono"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs text-right focus:border-red-500 focus:outline-none"
                     />
                   </div>
 
                   {/* New Admin Username */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                      اسم المستخدم الجديد (New Username) *
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
+                      اسم المستخدم الجديد *
                     </label>
                     <input
                       type="text"
+                      dir="rtl"
                       required
                       value={newAdminUser}
                       onChange={(e) => setNewAdminUser(e.target.value)}
-                      placeholder="اسم المستخدم الجديد"
-                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-emerald-500 focus:outline-none"
+                      placeholder="اكتب اسم المستخدم الجديد"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs text-right focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
 
                   {/* New Admin Password */}
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-bold text-slate-300">
-                        كلمة المرور الجديدة (New Password) *
+                      <label className="text-xs font-bold text-slate-300 text-right">
+                        كلمة المرور الجديدة (6 أحرف فأكثر) *
                       </label>
                       <button
                         type="button"
@@ -2737,35 +2740,37 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                     <input
                       type={showNewPass ? 'text' : 'password'}
+                      dir="rtl"
                       required
                       value={newAdminPass}
                       onChange={(e) => setNewAdminPass(e.target.value)}
-                      placeholder="كلمة مرور جديدة قوية"
-                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-emerald-500 focus:outline-none font-mono"
+                      placeholder="أدخل 6 أحرف أو أرقام على الأقل"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs text-right focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
 
                   {/* Confirm New Password */}
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
                       تأكيد كلمة المرور الجديدة *
                     </label>
                     <input
                       type={showNewPass ? 'text' : 'password'}
+                      dir="rtl"
                       required
                       value={confirmAdminPass}
                       onChange={(e) => setConfirmAdminPass(e.target.value)}
                       placeholder="أعد كتابة كلمة المرور الجديدة للتأكيد"
-                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-emerald-500 focus:outline-none font-mono"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs text-right focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                {/* Form Buttons with OK Button explicitly */}
+                {/* Form Buttons */}
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-white/10">
                   <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
                     <AlertCircle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                    <span>يتم حفظ البيانات مباشرة في ورقة "إعدادات المتجر" بـ Google Sheets لتبقى دائمة.</span>
+                    <span>يتم حفظ البيانات ومزامنتها مع ورقة «إعدادات المتجر» في Google Sheets لتعمل على الموقع الأساسي فوراً.</span>
                   </div>
 
                   <button
@@ -2776,12 +2781,12 @@ export const AdminDashboard: React.FC = () => {
                     {isSavingCredentials ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin" />
-                        <span>جارٍ الحفظ في Google Sheets...</span>
+                        <span>جارٍ الحفظ والمزامنة...</span>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>OK - تأكيد وحفظ في Google Sheets</span>
+                        <span>حفظ ومزامنة بيانات الدخول</span>
                       </>
                     )}
                   </button>
