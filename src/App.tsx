@@ -7,6 +7,12 @@ import { HomeHero } from './components/HomeHero';
 import { FeaturesSection } from './components/FeaturesSection';
 import { LatestProducts } from './components/LatestProducts';
 import { DirectOrderBanner } from './components/DirectOrderBanner';
+import {
+  CategoriesShowcaseSection,
+  FeaturedProductsSection,
+  BestSellingSection,
+  UcHighlightBanner,
+} from './components/HomepageSections';
 import { ProductsPage } from './components/ProductsPage';
 import { ProductDetailsPage } from './components/ProductDetailsPage';
 import { PubgAccountsPage } from './components/PubgAccountsPage';
@@ -23,15 +29,22 @@ import { SellAccountModal } from './components/SellAccountModal';
 import { VideoPreviewModal } from './components/VideoPreviewModal';
 import { LoadingNotification } from './components/LoadingNotification';
 import { Footer } from './components/Footer';
+import { DEFAULT_HOMEPAGE_CONFIG } from './data/initialData';
+import { HomepageSectionKey } from './types';
+import { getAdminToken } from './utils/adminAuth';
 
 const AppContent: React.FC = () => {
-  const { currentPage, setCurrentPage } = useStore();
+  const {
+    currentPage,
+    setCurrentPage,
+    settings,
+    isAdminAuthenticated,
+    logoutAdmin,
+    refreshAdminAuthStatus,
+  } = useStore();
   const [showSplash, setShowSplash] = useState<boolean>(true);
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => {
-    return sessionStorage.getItem('rtg_admin_authenticated') === 'true';
-  });
 
-  // Support direct secret URL access via #admin or ?page=admin
+  // Support direct URL access via #admin or ?page=admin
   useEffect(() => {
     const handleUrlCheck = () => {
       const hash = window.location.hash;
@@ -46,11 +59,22 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('hashchange', handleUrlCheck);
   }, [setCurrentPage]);
 
-  // Keep auth state in sync with session
+  // Verify active Bearer token with server when entering admin page
   useEffect(() => {
     if (currentPage === 'admin') {
-      const isAuth = sessionStorage.getItem('rtg_admin_authenticated') === 'true';
-      setIsAdminAuthenticated(isAuth);
+      refreshAdminAuthStatus();
+      const token = getAdminToken();
+      if (token) {
+        fetch('/api/admin/auth/verify', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((res) => {
+            if (!res.ok) {
+              logoutAdmin();
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, [currentPage]);
 
@@ -59,8 +83,37 @@ const AppContent: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [currentPage]);
 
+  const homepage = settings.homepage || DEFAULT_HOMEPAGE_CONFIG;
+  const sectionOrder: HomepageSectionKey[] =
+    Array.isArray(homepage.sectionOrder) && homepage.sectionOrder.length > 0
+      ? homepage.sectionOrder
+      : DEFAULT_HOMEPAGE_CONFIG.sectionOrder;
+
+  const renderHomepageSection = (key: HomepageSectionKey) => {
+    switch (key) {
+      case 'hero':
+        return <HomeHero key="hero" />;
+      case 'features':
+        return homepage.showFeaturesSection ? <FeaturesSection key="features" /> : null;
+      case 'categories':
+        return homepage.showCategoriesShowcase ? <CategoriesShowcaseSection key="categories" /> : null;
+      case 'featured':
+        return homepage.showFeaturedSection ? <FeaturedProductsSection key="featured" /> : null;
+      case 'latest':
+        return homepage.showLatestSection ? <LatestProducts key="latest" /> : null;
+      case 'best_selling':
+        return homepage.showBestSellingSection ? <BestSellingSection key="best_selling" /> : null;
+      case 'uc_banner':
+        return homepage.showUcDeliverySection ? <UcHighlightBanner key="uc_banner" /> : null;
+      case 'direct_order':
+        return <DirectOrderBanner key="direct_order" />;
+      default:
+        return null;
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#0b0c10] text-[#e0e2ec] flex flex-col font-['Cairo',sans-serif] selection:bg-red-600 selection:text-white">
+    <div className="min-h-screen bg-[#0b0c10] bg-gaming-tactical text-[#e0e2ec] flex flex-col font-['Cairo',sans-serif] selection:bg-red-600 selection:text-white">
       {/* 2.5s Luxury Splash Screen on site open */}
       {showSplash && (
         <SplashScreen
@@ -88,10 +141,7 @@ const AppContent: React.FC = () => {
           >
             {currentPage === 'home' && (
               <>
-                <HomeHero />
-                <FeaturesSection />
-                <LatestProducts />
-                <DirectOrderBanner />
+                {sectionOrder.map((secKey) => renderHomepageSection(secKey))}
               </>
             )}
 
@@ -106,7 +156,7 @@ const AppContent: React.FC = () => {
                 <AdminDashboard />
               ) : (
                 <AdminLogin
-                  onLoginSuccess={() => setIsAdminAuthenticated(true)}
+                  onLoginSuccess={() => {}}
                   onCancel={() => setCurrentPage('home')}
                 />
               )

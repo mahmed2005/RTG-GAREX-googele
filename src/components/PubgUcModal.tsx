@@ -10,6 +10,7 @@ export const PubgUcModal: React.FC = () => {
   const [pubgId, setPubgId] = useState('');
   const [phoneError, setPhoneError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastOrderDetails, setLastOrderDetails] = useState<{
     name: string;
     phone: string;
@@ -55,6 +56,9 @@ export const PubgUcModal: React.FC = () => {
       return;
     }
 
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+
     setLastOrderDetails({
       name: name.trim(),
       phone: phone.trim(),
@@ -71,6 +75,7 @@ export const PubgUcModal: React.FC = () => {
     });
 
     setIsSuccess(true);
+    setTimeout(() => setIsSubmitting(false), 1200);
   };
 
   const handleClose = () => {
@@ -261,10 +266,11 @@ export const PubgUcModal: React.FC = () => {
             <button
               type="submit"
               id="submit-uc-order-btn"
-              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white rounded-2xl font-bold text-sm shadow-xl shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isSubmitting}
+              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-2xl font-bold text-sm shadow-xl shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <MessageCircle className="w-5 h-5 fill-white" />
-              <span>إرسال الطلب عبر واتساب</span>
+              <span>{isSubmitting ? 'جاري إرسال الطلب...' : 'إرسال الطلب عبر واتساب'}</span>
             </button>
           </form>
         )}

@@ -5,16 +5,26 @@ import { Category } from '../types';
 import { Search, SlidersHorizontal, PackageX } from 'lucide-react';
 
 export const ProductsPage: React.FC = () => {
-  const { products, selectedCategory, setSelectedCategory, categories, isDataLoading } = useStore();
+  const { products, selectedCategory, setSelectedCategory, categories, categoryItems, isDataLoading } = useStore();
   const [searchQuery, setSearchQuery] = useState('');
 
-  const displayCategories = categories && categories.length > 0
-    ? (categories.includes('الكل') ? categories : ['الكل', ...categories])
-    : ['الكل', 'كاميرات مراقبة', 'سماعات', 'مبردات', 'كروت شاشة', 'ميكروفونات', 'كيبورد', 'ماوس', 'إكسسوارات'];
+  const activeCategoryNames = categoryItems && categoryItems.length > 0
+    ? ['الكل', ...categoryItems
+        .filter((c) => c.status === 'نشط' && c.name !== 'الكل')
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+        .map((c) => c.name)]
+    : (categories && categories.length > 0
+        ? (categories.includes('الكل') ? categories : ['الكل', ...categories])
+        : ['الكل']);
+
+  const displayCategories = Array.from(new Set(activeCategoryNames));
 
   const filteredProducts = products.filter((p) => {
+    if (p.isVisible === false) return false;
+    const prodCat = (p.category || '').trim();
+    const selCat = (selectedCategory || 'الكل').trim();
     const matchesCategory =
-      selectedCategory === 'الكل' || p.category === selectedCategory;
+      selCat === 'الكل' || prodCat === selCat;
     const matchesSearch =
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.description.toLowerCase().includes(searchQuery.toLowerCase());
@@ -81,7 +91,7 @@ export const ProductsPage: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
             {filteredProducts.map((prod) => (
               <ProductCard key={prod.id} product={prod} />
             ))}

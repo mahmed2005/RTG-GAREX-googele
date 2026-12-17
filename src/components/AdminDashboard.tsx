@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Product, PubgAccount, UcPackage, Category } from '../types';
+import { Product, PubgAccount, UcPackage, Category, CategoryItem, CategoryStatus, SimilarCategoryGroup } from '../types';
 import { AppsScriptService, AppsScriptConfig, GOOGLE_APPS_SCRIPT_TEMPLATE } from '../services/appsScript';
 import { DeliveryRatesAdmin } from './DeliveryRatesAdmin';
+import { AdminOrdersTab } from './AdminOrdersTab';
+import { AdminHomepageCmsTab } from './AdminHomepageCmsTab';
 import { compressImage } from '../utils/imageCompressor';
+import { getAdminAuthHeaders } from '../utils/adminAuth';
 import { 
   Gamepad2, 
   UserCheck, 
@@ -37,13 +40,19 @@ import {
   Layers,
   KeyRound,
   Lock,
-  FolderPlus
+  FolderPlus,
+  ArrowUp,
+  ArrowDown,
+  Power,
+  Loader2,
+  ClipboardList,
+  LayoutTemplate
 } from 'lucide-react';
 
-type AdminTab = 'products' | 'pubg_accounts' | 'pubg_uc' | 'delivery_rates' | 'categories' | 'admin_security' | 'social_contact' | 'sheets_sync';
+type AdminTab = 'products' | 'pubg_accounts' | 'pubg_uc' | 'delivery_rates' | 'categories' | 'incoming_orders' | 'homepage_cms' | 'admin_security' | 'social_contact' | 'sheets_sync';
 
 interface DeleteItemState {
-  type: 'product' | 'pubg_account' | 'pubg_uc';
+  type: 'product' | 'pubg_account' | 'pubg_uc' | 'category';
   id: string;
   name: string;
 }
@@ -55,6 +64,7 @@ export const AdminDashboard: React.FC = () => {
     deleteProduct,
     updateProduct,
     toggleProductStock,
+    toggleProductVisibility,
     allPubgAccounts,
     pubgAccounts,
     togglePubgDisplay,
@@ -67,6 +77,7 @@ export const AdminDashboard: React.FC = () => {
     updateUcPackage,
     toggleUcPackageStock,
     deliveryRates,
+    orders,
     settings,
     updateSettings,
     setCurrentPage,
@@ -74,11 +85,25 @@ export const AdminDashboard: React.FC = () => {
     isAppsScriptSyncing,
     setPreviewVideoUrl,
     categories,
+    categoryItems,
+    similarCategoryGroups,
+    isCategoriesLoading,
+    categoriesError,
+    fetchCategoriesFromSheets,
+    syncCategoriesWithProductsFromSheets,
+    mergeCategoryItems,
+    addCategoryItem,
+    updateCategoryItem,
+    deleteCategoryItem,
+    toggleCategoryItemStatus,
+    reorderCategoryItems,
     addCategory,
     deleteCategory,
     saveCategoriesToSheets,
-    adminCredentials,
-    updateAdminCredentials,
+    adminAuthStatus,
+    adminUsername,
+    logoutAdmin,
+    changeAdminCredentials,
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('products');
@@ -86,17 +111,67 @@ export const AdminDashboard: React.FC = () => {
 
   // Category Management State
   const [newCatInput, setNewCatInput] = useState('');
+  const [newCatSlug, setNewCatSlug] = useState('');
+  const [newCatStatus, setNewCatStatus] = useState<CategoryStatus>('نشط');
+  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<CategoryItem | null>(null);
+  const [isUpdatingCategory, setIsUpdatingCategory] = useState(false);
+  const [busyCategoryId, setBusyCategoryId] = useState<string | null>(null);
+  const [draftOrder, setDraftOrder] = useState<Record<string, number>>({});
+  const [isOrderDirty, setIsOrderDirty] = useState(false);
+  const [isSavingOrder, setIsSavingOrder] = useState(false);
   const [isSavingCategories, setIsSavingCategories] = useState(false);
+  const [lastSyncNote, setLastSyncNote] = useState<string | null>(null);
+  const [mergeModalGroup, setMergeModalGroup] = useState<SimilarCategoryGroup | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string>('');
+  const [mergeSourceId, setMergeSourceId] = useState<string>('');
+  const [isMergingCategories, setIsMergingCategories] = useState(false);
+
+  // Sync categories with Column C of "المنتجات" and update Product Count when opening the Categories tab
+  useEffect(() => {
+    if (activeTab === 'categories') {
+      syncCategoriesWithProductsFromSheets().then((res) => {
+        if (res.success && res.message) {
+          setLastSyncNote(res.message);
+        }
+      });
+    }
+  }, [activeTab]);
+
+  // Keep draft sort orders synchronized with loaded categoryItems
+  useEffect(() => {
+    const map: Record<string, number> = {};
+    categoryItems.forEach((item, idx) => {
+      map[item.id] = item.sortOrder || idx + 1;
+    });
+    setDraftOrder(map);
+    setIsOrderDirty(false);
+  }, [categoryItems]);
+
+  // Active categories list for Add/Edit Product dropdowns (only active categories sorted by sortOrder)
+  const activeProductCategories: string[] = categoryItems.length > 0
+    ? categoryItems
+        .filter((c) => c.status === 'نشط' && c.name !== 'الكل')
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+        .map((c) => c.name)
+    : categories.filter((c) => c !== 'الكل');
 
   // Admin Security Management State
-  const [currentAdminUser, setCurrentAdminUser] = useState(adminCredentials?.username || 'admin');
+  const [currentAdminUser, setCurrentAdminUser] = useState(adminUsername || 'admin');
   const [currentAdminPass, setCurrentAdminPass] = useState('');
-  const [newAdminUser, setNewAdminUser] = useState(adminCredentials?.username || 'admin');
+  const [newAdminUser, setNewAdminUser] = useState(adminUsername || 'admin');
   const [newAdminPass, setNewAdminPass] = useState('');
   const [confirmAdminPass, setConfirmAdminPass] = useState('');
   const [showCurrentPass, setShowCurrentPass] = useState(false);
   const [showNewPass, setShowNewPass] = useState(false);
   const [isSavingCredentials, setIsSavingCredentials] = useState(false);
+
+  useEffect(() => {
+    if (adminUsername) {
+      setCurrentAdminUser(adminUsername);
+      setNewAdminUser(adminUsername);
+    }
+  }, [adminUsername]);
 
   // Deletion Confirmation Modal State
   const [itemToDelete, setItemToDelete] = useState<DeleteItemState | null>(null);
@@ -110,6 +185,7 @@ export const AdminDashboard: React.FC = () => {
 
   // Products Tab State
   const [isAddingProduct, setIsAddingProduct] = useState(false);
+  const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isGeneratingAiDesc, setIsGeneratingAiDesc] = useState(false);
   const [productForm, setProductForm] = useState<Omit<Product, 'id'>>({
@@ -121,6 +197,7 @@ export const AdminDashboard: React.FC = () => {
     imageBase64: '',
     description: '',
     inStock: true,
+    isVisible: true,
   });
 
   // PUBG Accounts Tab State
@@ -188,7 +265,10 @@ export const AdminDashboard: React.FC = () => {
     try {
       const res = await fetch('/api/generate-description', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
         body: JSON.stringify({ productName: name, category }),
       });
       const data = await res.json();
@@ -236,8 +316,8 @@ export const AdminDashboard: React.FC = () => {
     showToast('success', `تم حفظ وتعديل باقة الشدات "${editingUcPackage.ucAmount} UC" بنجاح!`);
   };
 
-  const handleLogout = () => {
-    sessionStorage.removeItem('rtg_admin_authenticated');
+  const handleLogout = async () => {
+    await logoutAdmin();
     setCurrentPage('home');
   };
 
@@ -255,6 +335,13 @@ export const AdminDashboard: React.FC = () => {
       } else if (itemToDelete.type === 'pubg_uc') {
         deleteUcPackage(itemToDelete.id);
         showToast('success', `تم حذف باقة الشدات "${itemToDelete.name}" نهائياً من الموقع وجدول Google Sheets`);
+      } else if (itemToDelete.type === 'category') {
+        const res = await deleteCategoryItem(itemToDelete.id);
+        if (res.success) {
+          showToast('success', res.message);
+        } else {
+          showToast('error', res.message);
+        }
       }
       setItemToDelete(null);
     } catch (err: any) {
@@ -285,7 +372,7 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Category Handlers
+  // Category Handlers (Connected to Google Sheets "أقسام وتصنيفات المنتجات")
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newCatInput.trim();
@@ -293,48 +380,186 @@ export const AdminDashboard: React.FC = () => {
       showToast('error', 'يرجى كتابة اسم التصنيف أو القسم الجديد');
       return;
     }
-    const success = await addCategory(cleanName);
-    if (success) {
-      setNewCatInput('');
-      showToast('success', `تمت إضافة قسم "${cleanName}" بنجاح وحفظه في Google Sheets!`);
-    } else {
-      showToast('error', 'حدث خطأ أثناء إضافة التصنيف، قد يكون القسم موجوداً بالفعل');
+
+    setIsAddingCategory(true);
+    try {
+      const res = await addCategoryItem({
+        name: cleanName,
+        slug: newCatSlug.trim() || undefined,
+        status: newCatStatus,
+      });
+      if (res.success) {
+        setNewCatInput('');
+        setNewCatSlug('');
+        setNewCatStatus('نشط');
+        showToast('success', res.message || `تمت إضافة قسم "${cleanName}" بنجاح وحفظه في Google Sheets!`);
+      } else {
+        showToast('error', res.message || 'حدث خطأ أثناء إضافة التصنيف');
+      }
+    } finally {
+      setIsAddingCategory(false);
     }
   };
 
-  const handleDeleteCategory = async (catName: string) => {
-    if (catName === 'الكل') {
+  const handleSaveEditedCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCategory) return;
+    const cleanName = editingCategory.name.trim();
+    if (!cleanName) {
+      showToast('error', 'اسم التصنيف لا يمكن أن يكون فارغاً');
+      return;
+    }
+
+    setIsUpdatingCategory(true);
+    try {
+      const res = await updateCategoryItem(editingCategory.id, {
+        name: cleanName,
+        slug: editingCategory.slug.trim(),
+        status: editingCategory.status,
+        sortOrder: Number(editingCategory.sortOrder) > 0 ? Number(editingCategory.sortOrder) : 1,
+      });
+      if (res.success) {
+        setEditingCategory(null);
+        showToast('success', res.message);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsUpdatingCategory(false);
+    }
+  };
+
+  const handleToggleCategoryStatus = async (catItem: CategoryItem) => {
+    const nextStatus: CategoryStatus = catItem.status === 'نشط' ? 'غير نشط' : 'نشط';
+    setBusyCategoryId(catItem.id);
+    try {
+      const res = await toggleCategoryItemStatus(catItem.id, nextStatus);
+      if (res.success) {
+        showToast('success', res.message);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setBusyCategoryId(null);
+    }
+  };
+
+  const handleRequestDeleteCategory = (catItem: CategoryItem) => {
+    if (catItem.name === 'الكل') {
       showToast('error', 'لا يمكن حذف قسم "الكل" الأساسي');
       return;
     }
-    const linkedProds = products.filter((p) => p.category === catName);
-    const confirmMessage = linkedProds.length > 0
-      ? `هناك ${linkedProds.length} منتج مسجل ضمن قسم "${catName}". هل تريد حقاً حذفه من المتجر وجوجل شيت؟`
-      : `هل أنت متأكد من حذف قسم "${catName}"؟`;
-    
-    if (!window.confirm(confirmMessage)) return;
+    const localCount = products.filter(
+      (p) => (p.category || '').trim().toLowerCase() === catItem.name.trim().toLowerCase()
+    ).length;
+    const prodCount = Math.max(localCount, typeof catItem.productCount === 'number' ? catItem.productCount : 0);
+    if (prodCount > 0) {
+      showToast(
+        'error',
+        `لا يمكن حذف تصنيف "${catItem.name}" لأنه مرتبط بعدد (${prodCount}) منتج في المتجر. يرجى تغيير تصنيف تلك المنتجات أولاً قبل الحذف.`
+      );
+      return;
+    }
 
-    const success = await deleteCategory(catName);
-    if (success) {
-      showToast('success', `تم حذف قسم "${catName}" وتحديث Google Sheets بنجاح!`);
-    } else {
-      showToast('error', 'تعذر حذف التصنيف');
+    setItemToDelete({
+      type: 'category',
+      id: catItem.id,
+      name: catItem.name,
+    });
+  };
+
+  const handleMoveCategory = async (index: number, direction: 'up' | 'down') => {
+    const sorted = [...categoryItems].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    const targetIdx = direction === 'up' ? index - 1 : index + 1;
+    if (targetIdx < 0 || targetIdx >= sorted.length) return;
+
+    const swapped = [...sorted];
+    const temp = swapped[index];
+    swapped[index] = swapped[targetIdx];
+    swapped[targetIdx] = temp;
+
+    const reorderedPayload = swapped.map((item, idx) => ({
+      id: item.id,
+      sortOrder: idx + 1,
+    }));
+
+    setIsSavingOrder(true);
+    try {
+      const res = await reorderCategoryItems(reorderedPayload);
+      if (res.success) {
+        showToast('success', res.message);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsSavingOrder(false);
     }
   };
 
-  const handleManualSaveCategories = async () => {
+  const handleSaveManualOrder = async () => {
+    if (categoryItems.length === 0) return;
+    const sortedByDraft = [...categoryItems]
+      .map((item, idx) => ({
+        id: item.id,
+        sortOrder: Number(draftOrder[item.id]) > 0 ? Number(draftOrder[item.id]) : idx + 1,
+      }))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    setIsSavingOrder(true);
+    try {
+      const res = await reorderCategoryItems(sortedByDraft);
+      if (res.success) {
+        setIsOrderDirty(false);
+        showToast('success', res.message);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsSavingOrder(false);
+    }
+  };
+
+  const handleManualRefreshCategories = async () => {
     setIsSavingCategories(true);
     try {
-      const ok = await saveCategoriesToSheets(categories);
-      if (ok) {
-        showToast('success', 'تم حفظ ومزامنة كافة أقسام وتصنيفات المنتجات في Google Sheets بنجاح!');
+      const res = await syncCategoriesWithProductsFromSheets();
+      if (res.success) {
+        if (res.message) setLastSyncNote(res.message);
+        showToast('success', res.message || 'تمت مزامنة التصنيفات مع المنتجات وحساب الأعداد في Google Sheets بنجاح!');
       } else {
-        showToast('error', 'تعذر حفظ التصنيفات، يرجى التأكد من ربط Google Apps Script');
+        showToast('error', res.error || 'تعذر مزامنة التصنيفات من Google Sheets');
       }
-    } catch {
-      showToast('error', 'حدث خطأ أثناء حفظ التصنيفات في Google Sheets');
     } finally {
       setIsSavingCategories(false);
+    }
+  };
+
+  const handleOpenMergeModal = (group: SimilarCategoryGroup) => {
+    if (!group.categories || group.categories.length < 2) return;
+    // Suggest keeping the category with the highest productCount as default target, awaiting explicit user confirmation
+    const sorted = [...group.categories].sort((a, b) => b.productCount - a.productCount);
+    setMergeTargetId(sorted[0].id);
+    setMergeSourceId(sorted[1].id);
+    setMergeModalGroup(group);
+  };
+
+  const handleConfirmManualMerge = async () => {
+    if (!mergeModalGroup || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId) {
+      showToast('error', 'يرجى اختيار التصنيف الذي تريد الإبقاء عليه والتصنيف الذي تريد دمجه');
+      return;
+    }
+    setIsMergingCategories(true);
+    try {
+      const res = await mergeCategoryItems(mergeSourceId, mergeTargetId);
+      if (res.success) {
+        setMergeModalGroup(null);
+        setLastSyncNote(res.message);
+        showToast('success', res.message);
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setIsMergingCategories(false);
     }
   };
 
@@ -357,15 +582,14 @@ export const AdminDashboard: React.FC = () => {
       showToast('error', 'كلمة المرور الجديدة وتأكيدها غير متطابقين');
       return;
     }
-    if (newAdminPass.length < 4) {
-      showToast('error', 'يجب أن تتكون كلمة المرور من 4 خانات على الأقل');
+    if (newAdminPass.length < 6) {
+      showToast('error', 'يجب أن تتكون كلمة المرور من 6 أحرف/أرقام على الأقل');
       return;
     }
 
     setIsSavingCredentials(true);
     try {
-      const res = await updateAdminCredentials(
-        currentAdminUser.trim() || adminCredentials?.username || 'admin',
+      const res = await changeAdminCredentials(
         currentAdminPass,
         newAdminUser.trim(),
         newAdminPass
@@ -375,12 +599,12 @@ export const AdminDashboard: React.FC = () => {
         setNewAdminPass('');
         setConfirmAdminPass('');
         setCurrentAdminUser(newAdminUser.trim());
-        showToast('success', '✓ تم تغيير وحفظ بيانات دخول الأدمن الجديدة في Google Sheets بنجاح! يمكنك الآن تسجيل الدخول بها.');
+        showToast('success', res.message || '✓ تم تغيير وحفظ بيانات دخول الأدمن المشفرة بالخادم بنجاح!');
       } else {
         showToast('error', res.message || 'كلمة المرور الحالية غير صحيحة، تعذر الحفظ');
       }
     } catch (err: any) {
-      showToast('error', 'حدث خطأ أثناء حفظ بيانات الدخول في Google Sheets: ' + (err.message || ''));
+      showToast('error', 'حدث خطأ أثناء حفظ بيانات الدخول: ' + (err.message || ''));
     } finally {
       setIsSavingCredentials(false);
     }
@@ -389,31 +613,46 @@ export const AdminDashboard: React.FC = () => {
   // 1. Handle Add Product
   const handleProductSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingProduct) return;
     if (!productForm.name || !productForm.price) {
       showToast('error', 'يرجى إدخال اسم المنتج وسعر المنتج');
       return;
     }
 
+    const effectiveCategory = activeProductCategories.includes(productForm.category)
+      ? productForm.category
+      : (activeProductCategories[0] || '');
+
+    if (!effectiveCategory) {
+      showToast('error', 'لا يوجد تصنيف نشط حالياً. يرجى تفعيل أو إضافة تصنيف من صفحة التصنيفات أولاً.');
+      return;
+    }
+
+    setIsSubmittingProduct(true);
     const finalImage = productForm.imageBase64 || productForm.image || 'https://images.unsplash.com/photo-1546435770-a3e426bf472b?auto=format&fit=crop&w=800&q=80';
 
     addProduct({
       ...productForm,
+      category: effectiveCategory,
       image: finalImage,
       price: Number(productForm.price),
       oldPrice: productForm.oldPrice ? Number(productForm.oldPrice) : undefined,
+      isVisible: productForm.isVisible !== false,
     });
 
     setProductForm({
       name: '',
-      category: 'سماعات',
+      category: activeProductCategories[0] || 'سماعات',
       price: 0,
       oldPrice: undefined,
       image: '',
       imageBase64: '',
       description: '',
       inStock: true,
+      isVisible: true,
     });
     setIsAddingProduct(false);
+    setTimeout(() => setIsSubmittingProduct(false), 600);
     showToast('success', 'تمت إضافة المنتج وحفظه في Google Sheet بنجاح!');
   };
 
@@ -569,15 +808,26 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
+    const cleanUrl = webAppUrl.trim();
     try {
       setIsManualSyncing(true);
       const updated = AppsScriptService.saveConfig({
-        webAppUrl: webAppUrl.trim(),
+        webAppUrl: cleanUrl,
       });
       setAppsScriptConfig(updated);
 
+      // Sync Web App URL to backend server as well
+      await fetch('/api/store/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        body: JSON.stringify({ appsScriptUrl: cleanUrl }),
+      }).catch(() => {});
+
       await refreshFromAppsScript();
-      showToast('success', 'تم جلب وتحديث كافة المنتجات والحسابات وباقات الشدات من Google Sheet بنجاح!');
+      showToast('success', 'تم حفظ الرابط ومزامنة كافة المنتجات والحسابات والتصنيفات وباقات الشدات من Google Sheet بنجاح!');
     } catch (err: any) {
       showToast('error', err.message || 'تعذر الاتصال بـ Google Sheets، تأكد من صحة الرابط ونشر السكريبت بحق وصول Anyone');
     } finally {
@@ -648,11 +898,11 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* 8 Main Tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 sm:gap-2.5 mb-8">
+        {/* 10 Main Tabs (8 Core + Unified Orders + Homepage CMS) */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-2.5 mb-8">
           <button
             onClick={() => setActiveTab('products')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'products'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -663,8 +913,32 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('incoming_orders')}
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
+              activeTab === 'incoming_orders'
+                ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
+                : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 flex-shrink-0 text-emerald-400" />
+            <span className="truncate">الطلبات الواردة ({orders.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('homepage_cms')}
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
+              activeTab === 'homepage_cms'
+                ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
+                : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
+            }`}
+          >
+            <LayoutTemplate className="w-3.5 h-3.5 flex-shrink-0 text-rose-400" />
+            <span className="truncate">إدارة الرئيسية</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('pubg_accounts')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'pubg_accounts'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -676,7 +950,7 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('pubg_uc')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'pubg_uc'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -688,7 +962,7 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('delivery_rates')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'delivery_rates'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -700,19 +974,19 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('categories')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'categories'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
             }`}
           >
             <Layers className="w-3.5 h-3.5 flex-shrink-0 text-amber-400" />
-            <span className="truncate">التصنيفات ({categories.filter(c => c !== 'الكل').length})</span>
+            <span className="truncate">التصنيفات ({categoryItems.length > 0 ? categoryItems.length : categories.filter(c => c !== 'الكل').length})</span>
           </button>
 
           <button
             onClick={() => setActiveTab('admin_security')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'admin_security'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -724,7 +998,7 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('social_contact')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'social_contact'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
@@ -736,14 +1010,14 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('sheets_sync')}
-            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border ${
+            className={`p-3 sm:p-3.5 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all border cursor-pointer ${
               activeTab === 'sheets_sync'
                 ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-950/60'
                 : 'bg-[#12141e] text-slate-300 border-white/10 hover:bg-white/5'
             }`}
           >
             <Link2 className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="truncate">ربط الشيت</span>
+            <span className="truncate">ربط Google Sheets</span>
           </button>
         </div>
 
@@ -785,17 +1059,19 @@ export const AdminDashboard: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">فئة المنتج</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">فئة المنتج (التصنيفات النشطة فقط)</label>
                     <select
-                      value={productForm.category}
+                      value={activeProductCategories.includes(productForm.category) ? productForm.category : (activeProductCategories[0] || '')}
                       onChange={(e) => setProductForm({ ...productForm, category: e.target.value as Category })}
+                      required
                       className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-red-500 focus:outline-none"
                     >
-                      {categories.filter(c => c !== 'الكل').map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                      {!categories.includes('أخرى / عام') && (
-                        <option value="أخرى / عام">أخرى / عام</option>
+                      {activeProductCategories.length === 0 ? (
+                        <option value="" disabled>لا توجد تصنيفات نشطة متاحة</option>
+                      ) : (
+                        activeProductCategories.map((cat) => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))
                       )}
                     </select>
                   </div>
@@ -873,6 +1149,17 @@ export const AdminDashboard: React.FC = () => {
                       className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-red-500 focus:outline-none resize-none"
                     />
                   </div>
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-4 pt-1">
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={productForm.isVisible !== false}
+                        onChange={(e) => setProductForm({ ...productForm, isVisible: e.target.checked })}
+                        className="w-4 h-4 rounded text-emerald-500 bg-[#0e1017] border-white/10"
+                      />
+                      <span>ظاهر للزوار بالموقع</span>
+                    </label>
+                  </div>
                 </div>
 
                 <div className="flex justify-end gap-3 pt-3 border-t border-white/10">
@@ -885,9 +1172,10 @@ export const AdminDashboard: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-lg transition-all"
+                    disabled={isSubmittingProduct}
+                    className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg transition-all"
                   >
-                    حفظ وإضافة للمتجر
+                    {isSubmittingProduct ? 'جارٍ الإضافة...' : 'حفظ وإضافة للمتجر'}
                   </button>
                 </div>
               </form>
@@ -896,17 +1184,25 @@ export const AdminDashboard: React.FC = () => {
             {/* Products List */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               {products.map((prod) => (
-                <div key={prod.id} className="bg-[#12141e] border border-white/10 rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-md group hover:border-red-500/30 transition-all">
+                <div key={prod.id} className={`bg-[#12141e] border rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-md group hover:border-red-500/30 transition-all ${prod.isVisible === false ? 'border-amber-500/30 opacity-85' : 'border-white/10'}`}>
                   <div className="flex items-start gap-3">
                     <img
                       src={prod.image || 'https://images.unsplash.com/photo-1546435770-a3e426bf472b?auto=format&fit=crop&w=800&q=80'}
                       alt={prod.name}
+                      referrerPolicy="no-referrer"
                       className="w-16 h-16 rounded-xl object-cover border border-white/10 flex-shrink-0 bg-black/40"
                     />
                     <div className="flex-1 min-w-0">
-                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 text-red-400 font-bold">
-                        {prod.category}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 text-red-400 font-bold">
+                          {prod.category}
+                        </span>
+                        {prod.isVisible === false && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                            مخفي عن الزوار
+                          </span>
+                        )}
+                      </div>
                       <h4 className="text-xs font-bold text-white truncate mt-1">{prod.name}</h4>
                       <div className="flex items-center gap-2 mt-1">
                         <span className="text-sm font-black text-red-500 font-mono">{prod.price} د.ل</span>
@@ -917,15 +1213,31 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-white/5 text-xs">
-                    <button
-                      onClick={() => toggleProductStock(prod.id, !prod.inStock)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                        prod.inStock ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-red-500/15 text-red-300 border border-red-500/30'
-                      }`}
-                    >
-                      {prod.inStock ? 'متوفر بالمخزون' : 'غير متوفر'}
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        onClick={() => toggleProductStock(prod.id, !prod.inStock)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                          prod.inStock ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-red-500/15 text-red-300 border border-red-500/30'
+                        }`}
+                        title="تبديل حالة التوفر بالمخزون (يبقى المنتج ظاهراً للزبائن مع وسم نفذت الكمية)"
+                      >
+                        {prod.inStock ? 'متوفر بالمخزون' : 'غير متوفر'}
+                      </button>
+
+                      <button
+                        onClick={() => toggleProductVisibility(prod.id, !(prod.isVisible !== false))}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition-all cursor-pointer ${
+                          prod.isVisible !== false
+                            ? 'bg-white/5 hover:bg-white/10 text-slate-300 border-white/10'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                        }`}
+                        title="إظهار أو إخفاء المنتج عن زوار المتجر مع بقائه في لوحة الأدمن"
+                      >
+                        {prod.isVisible !== false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        <span>{prod.isVisible !== false ? 'ظاهر' : 'مخفي'}</span>
+                      </button>
+                    </div>
 
                     <div className="flex items-center gap-1.5">
                       <button
@@ -949,6 +1261,16 @@ export const AdminDashboard: React.FC = () => {
               ))}
             </div>
           </div>
+        )}
+
+        {/* TAB: UNIFIED INCOMING ORDERS */}
+        {activeTab === 'incoming_orders' && (
+          <AdminOrdersTab showToast={showToast} />
+        )}
+
+        {/* TAB: HOMEPAGE CMS */}
+        {activeTab === 'homepage_cms' && (
+          <AdminHomepageCmsTab showToast={showToast} />
         )}
 
         {/* TAB 2: PUBG ACCOUNTS */}
@@ -1743,96 +2065,549 @@ export const AdminDashboard: React.FC = () => {
                 <div>
                   <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
                     <Layers className="w-5 h-5 text-amber-400" />
-                    <span>إدارة أقسام وتصنيفات المنتجات (Google Sheets)</span>
+                    <span>إدارة الأقسام والتصنيفات (أقسام وتصنيفات المنتجات)</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    أضف أو احذف أقسام وتصنيفات المتجر. يتم حفظ ومزامنة جميع الأقسام تلقائياً في ورقة Google Sheets وتظهر في المتجر للمشترين.
+                    إدارة حقيقية مرتبطة مباشرة بورقة <strong className="text-amber-300">«أقسام وتصنيفات المنتجات»</strong> في Google Sheets — إضافة، تعديل، تفعيل/تعطيل، إعادة ترتيب، وحذف آمن محمي.
                   </p>
                 </div>
 
-                <button
-                  onClick={handleManualSaveCategories}
-                  disabled={isSavingCategories}
-                  className="px-5 py-2.5 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-2 shadow-lg shadow-amber-950/40 disabled:opacity-50 flex-shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSavingCategories ? 'animate-spin' : ''}`} />
-                  <span>{isSavingCategories ? 'جارٍ المزامنة...' : 'حفظ ومزامنة التصنيفات في الشيت'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                  {isOrderDirty && (
+                    <button
+                      type="button"
+                      onClick={handleSaveManualOrder}
+                      disabled={isSavingOrder}
+                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-lg shadow-emerald-950/40 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isSavingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      <span>{isSavingOrder ? 'جارٍ حفظ الترتيب...' : 'حفظ الترتيب الجديد'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleManualRefreshCategories}
+                    disabled={isCategoriesLoading || isSavingCategories}
+                    className="px-5 py-2.5 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-2 shadow-lg shadow-amber-950/40 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${(isCategoriesLoading || isSavingCategories) ? 'animate-spin' : ''}`} />
+                    <span>{(isCategoriesLoading || isSavingCategories) ? 'جارٍ مزامنة المنتجات والتصنيفات...' : 'مزامنة وتحديث من المنتجات والشيت'}</span>
+                  </button>
+                </div>
               </div>
 
+              {/* Sync Summary Banner */}
+              {!isCategoriesLoading && !categoriesError && lastSyncNote && (
+                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-300">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                    <span>{lastSyncNote}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastSyncNote(null)}
+                    className="text-emerald-300/70 hover:text-emerald-200 p-1"
+                    title="إخفاء"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Add New Category Form */}
-              <form onSubmit={handleAddCategory} className="bg-[#151824] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+              <form onSubmit={handleAddCategory} className="bg-[#151824] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
                 <h3 className="text-xs font-bold text-white flex items-center gap-2">
                   <FolderPlus className="w-4 h-4 text-amber-400" />
                   <span>إضافة قسم / تصنيف منتجات جديد</span>
                 </h3>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="text"
-                    value={newCatInput}
-                    onChange={(e) => setNewCatInput(e.target.value)}
-                    placeholder="اكتب اسم القسم الجديد (مثال: شاشات ألعاب، كراسي قيمنق، ماوس باد...)"
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-amber-500 focus:outline-none placeholder:text-slate-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <div className="sm:col-span-5">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">اسم التصنيف *</label>
+                    <input
+                      type="text"
+                      value={newCatInput}
+                      onChange={(e) => setNewCatInput(e.target.value)}
+                      placeholder="مثال: شاشات ألعاب، كراسي قيمنق..."
+                      disabled={isAddingCategory}
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-amber-500 focus:outline-none placeholder:text-slate-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">المعرف النصي (Slug - اختياري)</label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newCatSlug}
+                      onChange={(e) => setNewCatSlug(e.target.value)}
+                      placeholder="gaming-monitors (تلقائي إذا تُرك فارغاً)"
+                      disabled={isAddingCategory}
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs font-mono focus:border-amber-500 focus:outline-none placeholder:text-slate-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1.5">الحالة الأولية</label>
+                    <select
+                      value={newCatStatus}
+                      onChange={(e) => setNewCatStatus(e.target.value as CategoryStatus)}
+                      disabled={isAddingCategory}
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="نشط">نشط (يظهر في المتجر)</option>
+                      <option value="غير نشط">غير نشط (مخفي مؤقتاً)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="px-6 py-2.5 bg-red-600 hover:bg-red-500 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md flex-shrink-0 cursor-pointer"
+                    disabled={isAddingCategory || isCategoriesLoading}
+                    className="px-6 py-2.5 bg-red-600 hover:bg-red-500 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50 cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>إضافة القسم</span>
+                    {isAddingCategory ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                    <span>{isAddingCategory ? 'جارٍ الحفظ في الشيت...' : 'إضافة وحفظ في Google Sheets'}</span>
                   </button>
                 </div>
               </form>
 
-              {/* Current Categories List */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-slate-300">
-                    الأقسام الحالية المعتمدة في المتجر ({categories.length}):
-                  </h3>
-                  <span className="text-[11px] text-slate-400">
-                    (تظهر في شريط تصفية المنتجات وصفحة الشراء)
-                  </span>
-                </div>
+              {/* Similar Categories Detection Banner (Admin Confirmation Required Before Any Merge) */}
+              {!isCategoriesLoading && !categoriesError && similarCategoryGroups.length > 0 && (
+                <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 sm:p-5 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1 flex-1">
+                      <h4 className="text-xs sm:text-sm font-bold text-amber-300">
+                        تنبيه: تم اكتشاف تصنيفات متشابهة ({similarCategoryGroups.length})
+                      </h4>
+                      <p className="text-[11px] text-amber-200/80 leading-relaxed">
+                        لم يتم دمج أي تصنيف تلقائياً حفاظاً على بياناتك. يمكنك مراجعة المجموعات المتقاربة أدناه واختيار «دمج يدوي» بعد موافقتك فقط:
+                      </p>
+                    </div>
+                  </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                  {categories.map((cat) => {
-                    const prodCount = products.filter((p) => p.category === cat).length;
-                    const isDefaultAll = cat === 'الكل';
-
-                    return (
+                  <div className="space-y-2">
+                    {similarCategoryGroups.map((group) => (
                       <div
-                        key={cat}
-                        className="bg-[#151824] border border-white/5 hover:border-amber-500/30 rounded-2xl p-3.5 flex items-center justify-between transition-all group"
+                        key={group.key}
+                        className="bg-[#0e1017]/80 border border-amber-500/20 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 flex-shrink-0">
-                            <Layers className="w-4 h-4" />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {group.categories.map((c, cIdx) => (
+                              <React.Fragment key={c.id}>
+                                <span className="text-xs font-bold text-white bg-white/5 border border-white/10 px-2.5 py-1 rounded-lg">
+                                  {c.name}{' '}
+                                  <span className="text-amber-400 font-mono text-[11px]">({c.productCount} منتج)</span>
+                                </span>
+                                {cIdx < group.categories.length - 1 && (
+                                  <span className="text-[11px] text-amber-400 font-bold">≈</span>
+                                )}
+                              </React.Fragment>
+                            ))}
                           </div>
-                          <div className="min-w-0">
-                            <h4 className="text-xs font-bold text-white truncate">{cat}</h4>
-                            <span className="text-[10px] text-slate-400 block font-mono">
-                              {isDefaultAll ? 'عرض شامل' : `${prodCount} منتج`}
-                            </span>
-                          </div>
+                          <p className="text-[11px] text-slate-400">{group.reason}</p>
                         </div>
 
-                        {!isDefaultAll && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCategory(cat)}
-                            className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 opacity-80 group-hover:opacity-100 transition-all cursor-pointer"
-                            title={`حذف تصنيف "${cat}"`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenMergeModal(group)}
+                          className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 flex-shrink-0 cursor-pointer transition-all"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>دمج يدوي (بموافقتي)</span>
+                        </button>
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Loading State */}
+              {isCategoriesLoading && (
+                <div className="py-12 flex flex-col items-center justify-center gap-3 bg-[#151824] border border-white/10 rounded-2xl">
+                  <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
+                  <p className="text-xs font-bold text-slate-300">جارٍ قراءة المنتجات ومزامنة التصنيفات مباشرة مع Google Sheets...</p>
+                </div>
+              )}
+
+              {/* Connection / Script Error State (No fake data shown) */}
+              {!isCategoriesLoading && categoriesError && (
+                <div className="bg-red-500/10 border border-red-500/40 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <h4 className="text-xs sm:text-sm font-bold text-red-300">تعذر جلب أو مزامنة التصنيفات من Google Sheets</h4>
+                      <p className="text-xs text-red-200/90 leading-relaxed">{categoriesError}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('sheets_sync')}
+                      className="px-4 py-2 bg-white/10 hover:bg-white/15 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-white/10"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>فحص الرابط وكود Apps Script</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshCategories}
+                      className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Categories List from Google Sheets */}
+              {!isCategoriesLoading && !categoriesError && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-300">
+                      التصنيفات المسجلة في Google Sheets ({categoryItems.length}) — النشطة: <span className="text-emerald-400">{categoryItems.filter(c => c.status === 'نشط').length}</span> | غير النشطة: <span className="text-slate-400">{categoryItems.filter(c => c.status === 'غير نشط').length}</span>
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      (الأرقام محسوبة مباشرة من العمود C في ورقة المنتجات ومزامنة مع العمود H Product Count)
+                    </span>
+                  </div>
+
+                  {categoryItems.length === 0 ? (
+                    <div className="text-center py-10 bg-[#151824] border border-white/5 rounded-2xl">
+                      <Layers className="w-10 h-10 text-slate-600 mx-auto mb-2" />
+                      <p className="text-xs font-bold text-slate-300">لا توجد تصنيفات مسجلة حالياً في ورقة «أقسام وتصنيفات المنتجات»</p>
+                      <p className="text-[11px] text-slate-500 mt-1">أضف تصنيفاً جديداً أو اضغط «مزامنة وتحديث من المنتجات والشيت» لاستخراجها من المنتجات.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {categoryItems.map((catItem, idx) => {
+                        const localCount = products.filter(
+                          (p) => (p.category || '').trim().toLowerCase() === catItem.name.trim().toLowerCase()
+                        ).length;
+                        const prodCount = typeof catItem.productCount === 'number' ? catItem.productCount : localCount;
+                        const isActive = catItem.status === 'نشط';
+                        const isBusy = busyCategoryId === catItem.id;
+
+                        return (
+                          <div
+                            key={catItem.id}
+                            className={`bg-[#151824] border rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-all ${
+                              isActive ? 'border-white/10 hover:border-amber-500/30' : 'border-white/5 opacity-75'
+                            }`}
+                          >
+                            {/* Right side: Order controls + Info */}
+                            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                              {/* Up / Down + Sort Order Number */}
+                              <div className="flex items-center gap-1.5 flex-shrink-0 bg-[#0e1017] border border-white/10 rounded-xl p-1.5">
+                                <div className="flex flex-col gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMoveCategory(idx, 'up')}
+                                    disabled={idx === 0 || isSavingOrder}
+                                    className="p-1 rounded bg-white/5 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 disabled:opacity-30 cursor-pointer"
+                                    title="تحريك للأعلى"
+                                  >
+                                    <ArrowUp className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMoveCategory(idx, 'down')}
+                                    disabled={idx === categoryItems.length - 1 || isSavingOrder}
+                                    className="p-1 rounded bg-white/5 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 disabled:opacity-30 cursor-pointer"
+                                    title="تحريك للأسفل"
+                                  >
+                                    <ArrowDown className="w-3 h-3" />
+                                  </button>
+                                </div>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={draftOrder[catItem.id] ?? catItem.sortOrder}
+                                  onChange={(e) => {
+                                    const val = parseInt(e.target.value, 10);
+                                    setDraftOrder((prev) => ({ ...prev, [catItem.id]: isNaN(val) ? 1 : val }));
+                                    setIsOrderDirty(true);
+                                  }}
+                                  className="w-12 text-center bg-transparent text-white font-mono text-xs font-bold focus:outline-none"
+                                  title="رقم الترتيب"
+                                />
+                              </div>
+
+                              {/* Details */}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h4 className="text-sm font-bold text-white">{catItem.name}</h4>
+                                  <span
+                                    className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                                      isActive
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                        : 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                                    }`}
+                                  >
+                                    {catItem.status}
+                                  </span>
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono">
+                                    {prodCount} منتج مرتبط
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400 font-mono">
+                                  <span>ID: {catItem.id}</span>
+                                  <span dir="ltr">Slug: {catItem.slug}</span>
+                                  {catItem.createdAt && <span>الإنشاء: {catItem.createdAt}</span>}
+                                  {catItem.updatedAt && <span>آخر تعديل: {catItem.updatedAt}</span>}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Left side: Actions */}
+                            <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCategoryStatus(catItem)}
+                                disabled={isBusy}
+                                className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer disabled:opacity-50 ${
+                                  isActive
+                                    ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                    : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                                }`}
+                                title={isActive ? 'تعطيل التصنيف' : 'تفعيل التصنيف'}
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
+                                <span>{isActive ? 'تعطيل' : 'تفعيل'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setEditingCategory({ ...catItem })}
+                                disabled={isBusy}
+                                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                                <span>تعديل</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRequestDeleteCategory(catItem)}
+                                disabled={isBusy}
+                                className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                                  prodCount > 0
+                                    ? 'bg-slate-800/70 text-slate-400 border-white/10 hover:border-red-500/40'
+                                    : 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border-red-500/25'
+                                }`}
+                                title={
+                                  prodCount > 0
+                                    ? `محمي: يوجد ${prodCount} منتج مرتبط بهذا التصنيف`
+                                    : `حذف تصنيف "${catItem.name}"`
+                                }
+                              >
+                                {prodCount > 0 ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Trash2 className="w-3.5 h-3.5" />}
+                                <span>حذف</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Edit Category Modal */}
+            {editingCategory && (
+              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                <form
+                  onSubmit={handleSaveEditedCategory}
+                  className="bg-[#12141e] border border-white/15 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl animate-fadeIn"
+                >
+                  <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                    <h3 className="text-base font-bold text-white flex items-center gap-2">
+                      <Edit3 className="w-4 h-4 text-amber-400" />
+                      <span>تعديل بيانات التصنيف</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCategory(null)}
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">اسم التصنيف *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editingCategory.name}
+                        onChange={(e) => setEditingCategory({ ...editingCategory, name: e.target.value })}
+                        className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">المعرف النصي (Slug)</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={editingCategory.slug}
+                        onChange={(e) => setEditingCategory({ ...editingCategory, slug: e.target.value })}
+                        className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs font-mono focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1.5">الحالة</label>
+                        <select
+                          value={editingCategory.status}
+                          onChange={(e) => setEditingCategory({ ...editingCategory, status: e.target.value as CategoryStatus })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-amber-500 focus:outline-none"
+                        >
+                          <option value="نشط">نشط</option>
+                          <option value="غير نشط">غير نشط</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-300 mb-1.5">الترتيب</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={editingCategory.sortOrder}
+                          onChange={(e) => setEditingCategory({ ...editingCategory, sortOrder: Number(e.target.value) || 1 })}
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs font-mono focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingCategory(null)}
+                      className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isUpdatingCategory}
+                      className="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {isUpdatingCategory ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      <span>{isUpdatingCategory ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}</span>
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* Manual Merge Confirmation Modal (Only triggered by explicit admin confirmation) */}
+            {mergeModalGroup && (
+              <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-[#12141e] border border-amber-500/40 rounded-3xl p-6 max-w-lg w-full space-y-5 shadow-2xl animate-fadeIn">
+                  <div className="flex items-start justify-between gap-3 pb-3 border-b border-white/10">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-white">تأكيد الدمج اليدوي للتصنيفات المتشابهة</h3>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          لن يتم الدمج إلا بعد موافقتك وتأكيدك أدناه
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMergeModalGroup(null)}
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-emerald-300 mb-1.5">
+                        1. التصنيف الأساسي الذي سيتم الإبقاء عليه (الهدف):
+                      </label>
+                      <select
+                        value={mergeTargetId}
+                        onChange={(e) => {
+                          const newTgt = e.target.value;
+                          setMergeTargetId(newTgt);
+                          if (newTgt === mergeSourceId) {
+                            const alt = mergeModalGroup.categories.find((c) => c.id !== newTgt);
+                            if (alt) setMergeSourceId(alt.id);
+                          }
+                        }}
+                        className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-emerald-500/30 text-white text-xs focus:border-emerald-500 focus:outline-none"
+                      >
+                        {mergeModalGroup.categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.productCount} منتج)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-red-300 mb-1.5">
+                        2. التصنيف المكرر الذي سيتم نقل منتجاته ثم حذفه (المصدر):
+                      </label>
+                      <select
+                        value={mergeSourceId}
+                        onChange={(e) => {
+                          const newSrc = e.target.value;
+                          setMergeSourceId(newSrc);
+                          if (newSrc === mergeTargetId) {
+                            const alt = mergeModalGroup.categories.find((c) => c.id !== newSrc);
+                            if (alt) setMergeTargetId(alt.id);
+                          }
+                        }}
+                        className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-red-500/30 text-white text-xs focus:border-red-500 focus:outline-none"
+                      >
+                        {mergeModalGroup.categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.productCount} منتج)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="bg-amber-500/10 border border-amber-500/25 rounded-2xl p-3.5 text-xs text-amber-200 leading-relaxed">
+                      عند التأكيد، سيتم تحديث العمود <strong className="text-white">C</strong> في ورقة «المنتجات» لنقل كل منتجات التصنيف المكرر إلى التصنيف الأساسي، ثم حذف الصف المكرر وإعادة حساب عمود <strong className="text-white">Product Count</strong>.
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setMergeModalGroup(null)}
+                      disabled={isMergingCategories}
+                      className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmManualMerge}
+                      disabled={isMergingCategories || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
+                      className="px-5 py-2.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isMergingCategories ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                      <span>{isMergingCategories ? 'جارٍ الدمج في الشيت...' : 'موافق — تنفيذ الدمج اليدوي'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -1858,15 +2633,29 @@ export const AdminDashboard: React.FC = () => {
                     <ShieldCheck className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-xs font-bold text-white">بيانات الأدمن المسجلة حالياً</h4>
+                    <h4 className="text-xs font-bold text-white">جلسة الأدمن المحمية بالخادم (Server Auth)</h4>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      اسم المستخدم النشط: <strong className="text-emerald-400 font-mono">{adminCredentials?.username || 'admin'}</strong>
+                      اسم المستخدم النشط: <strong className="text-emerald-400 font-mono">{adminUsername || 'admin'}</strong>
                     </p>
                   </div>
                 </div>
                 <span className="text-[10px] px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold">
-                  محمي ومزامن مع Google Sheets
+                  {adminAuthStatus?.configured ? 'مُشفّر عبر الخادم (Scrypt + Bearer)' : 'مُفعل عبر الخادم'}
                 </span>
+              </div>
+
+              {/* Apps Script Secret Hardening Info */}
+              <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-2 text-xs text-amber-200 leading-relaxed">
+                <div className="flex items-center gap-2 font-bold text-amber-300">
+                  <Lock className="w-4 h-4 flex-shrink-0" />
+                  <span>حماية عمليات Google Apps Script الإدارية (RTG_APPS_SCRIPT_SECRET)</span>
+                </div>
+                <p>
+                  تُرسل جميع أوامر الإدارة إلى Google Apps Script عبر الخادم (<code dir="ltr" className="font-mono text-white">/api/apps-script-proxy</code>) ويتم حقن رمز الحماية <code dir="ltr" className="font-mono text-white">APPS_SCRIPT_SECRET</code> من الخادم دون كشفه نهائياً في المتصفح.
+                </p>
+                <p className="text-[11px] text-amber-200/80">
+                  لتفعيل التحقق داخل Google Apps Script: أضف <code dir="ltr" className="font-mono text-white">APPS_SCRIPT_SECRET</code> في ملف البيئة بالخادم، وأضف نفس القيمة باسم <code dir="ltr" className="font-mono text-white">RTG_APPS_SCRIPT_SECRET</code> داخل Script Properties في مشروع Apps Script.
+                </p>
               </div>
 
               {/* Edit Credentials Form */}
@@ -2123,6 +2912,7 @@ export const AdminDashboard: React.FC = () => {
                     {itemToDelete.type === 'product' && '📦 منتج متجر'}
                     {itemToDelete.type === 'pubg_account' && '🎮 حساب PUBG Mobile'}
                     {itemToDelete.type === 'pubg_uc' && '⚡ باقة شدات UC'}
+                    {itemToDelete.type === 'category' && '🏷️ قسم / تصنيف منتجات'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
@@ -2201,17 +2991,19 @@ export const AdminDashboard: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5">فئة المنتج</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">فئة المنتج (التصنيفات النشطة فقط)</label>
                     <select
                       value={editingProduct.category}
                       onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value as Category })}
                       className="w-full px-4 py-2.5 rounded-xl bg-[#0e1017] border border-white/10 text-white text-xs focus:border-red-500 focus:outline-none"
                     >
-                      {categories.filter(c => c !== 'الكل').map(cat => (
+                      {activeProductCategories.map((cat) => (
                         <option key={cat} value={cat}>{cat}</option>
                       ))}
-                      {!categories.includes('أخرى / عام') && (
-                        <option value="أخرى / عام">أخرى / عام</option>
+                      {editingProduct.category && !activeProductCategories.includes(editingProduct.category) && (
+                        <option value={editingProduct.category}>
+                          {editingProduct.category} (تصنيف غير نشط حالياً)
+                        </option>
                       )}
                     </select>
                   </div>
@@ -2292,16 +3084,27 @@ export const AdminDashboard: React.FC = () => {
                     />
                   </div>
 
-                  <div className="sm:col-span-2 flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="edit-prod-instock"
-                      checked={editingProduct.inStock}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, inStock: e.target.checked })}
-                      className="w-4 h-4 rounded text-red-600 focus:ring-0 bg-[#0e1017] border-white/10"
-                    />
-                    <label htmlFor="edit-prod-instock" className="text-xs font-bold text-slate-300 cursor-pointer">
-                      متوفر في المخزون
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-5">
+                    <label htmlFor="edit-prod-instock" className="flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        id="edit-prod-instock"
+                        checked={editingProduct.inStock}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, inStock: e.target.checked })}
+                        className="w-4 h-4 rounded text-red-600 focus:ring-0 bg-[#0e1017] border-white/10"
+                      />
+                      <span>متوفر في المخزون</span>
+                    </label>
+
+                    <label htmlFor="edit-prod-visible" className="flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        id="edit-prod-visible"
+                        checked={editingProduct.isVisible !== false}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, isVisible: e.target.checked })}
+                        className="w-4 h-4 rounded text-emerald-500 focus:ring-0 bg-[#0e1017] border-white/10"
+                      />
+                      <span>ظاهر للزوار بالموقع</span>
                     </label>
                   </div>
                 </div>

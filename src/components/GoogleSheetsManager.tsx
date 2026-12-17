@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { GoogleSheetsService, GoogleSheetsConfig } from '../services/googleSheets';
 import { AppsScriptService, AppsScriptConfig, GOOGLE_APPS_SCRIPT_TEMPLATE } from '../services/appsScript';
+import { getAdminAuthHeaders } from '../utils/adminAuth';
 import { 
   FileSpreadsheet, 
   UploadCloud, 
@@ -74,7 +75,8 @@ export const GoogleSheetsManager: React.FC = () => {
   };
 
   const handleSaveWebAppUrl = async () => {
-    if (!webAppUrl.trim()) {
+    const trimmedUrl = webAppUrl.trim();
+    if (!trimmedUrl) {
       showStatus('error', 'يرجى إدخال رابط Google Apps Script Web App');
       return;
     }
@@ -82,12 +84,26 @@ export const GoogleSheetsManager: React.FC = () => {
     try {
       setAppsScriptLoading(true);
       const updated = AppsScriptService.saveConfig({
-        webAppUrl: webAppUrl.trim(),
+        webAppUrl: trimmedUrl,
       });
       setAppsScriptConfig(updated);
 
+      // Sync the Web App URL to the Express backend so server sync uses it too
+      try {
+        await fetch('/api/store/settings', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAdminAuthHeaders(),
+          },
+          body: JSON.stringify({ appsScriptUrl: trimmedUrl }),
+        });
+      } catch (serverErr) {
+        console.warn('Could not sync appsScriptUrl to backend settings:', serverErr);
+      }
+
       // Test connection by fetching data
-      const fetched = await AppsScriptService.fetchStoreData(webAppUrl.trim());
+      const fetched = await AppsScriptService.fetchStoreData(trimmedUrl);
       showStatus('success', `تم الاتصال بنجاح بـ Google Sheets! تم جلب (${fetched.products?.length || 0} منتج و ${fetched.pubgAccounts?.length || 0} حساب ببجي)`);
       
       // Auto refresh store context
@@ -431,13 +447,9 @@ export const GoogleSheetsManager: React.FC = () => {
                   3
                 </span>
                 <div className="space-y-1">
-                  <strong className="text-white block">نشر السكريبت كتطبيق ويب (Web App):</strong>
+                  <strong className="text-white block">تشغيل زر تنظيم الصفحات داخل Google Sheets (ضغطة واحدة):</strong>
                   <p className="text-slate-300 leading-relaxed">
-                    من أعلى يمين محرر Apps Script، اضغط على <strong className="text-amber-300">نشر (Deploy)</strong> ⟵ <strong className="text-amber-300">نشر جديد (New deployment)</strong>.
-                    <br />
-                    اختر النوع: <strong className="text-white">تطبيق ويب (Web app)</strong>.
-                    <br />
-                    اضبط خيار <strong className="text-red-300">"من يملك حق الوصول" (Who has access)</strong> على: <strong className="text-emerald-300 font-bold">أي شخص (Anyone)</strong>.
+                    بعد حفظ الكود، ارجع إلى ملف Google Sheets وقم بتحديث الصفحة؛ ستظهر في الشريط العلوي قائمة <strong className="text-red-300">«⚡ RTG Gear X»</strong>. افتحها واضغط <strong className="text-emerald-300">«🛠️ فتح نافذة الزر السريع لتنظيم الصفحات»</strong> ثم اضغط الزر لدمج المكرر وترقية الأعمدة وحذف الزائد وحفظ كل الأوراق فوراً.
                   </p>
                 </div>
               </div>
@@ -447,9 +459,11 @@ export const GoogleSheetsManager: React.FC = () => {
                   4
                 </span>
                 <div className="space-y-1">
-                  <strong className="text-white block">نسخ الرابط ووضعه هنا:</strong>
+                  <strong className="text-white block">نشر السكريبت كتطبيق ويب (Web App):</strong>
                   <p className="text-slate-300 leading-relaxed">
-                    اضغط (نشر / Deploy)، وانسخ <strong className="text-emerald-300">رابط تطبيق الويب (Web App URL)</strong> الذي ينتهي بـ <code className="text-amber-300 bg-black/40 px-1 py-0.5 rounded font-mono text-xs">/exec</code>، ثم الصقه في الخانة أدناه واضغط "حفظ واختبار الاتصال".
+                    من أعلى يمين محرر Apps Script، اضغط على <strong className="text-amber-300">نشر (Deploy)</strong> ⟵ <strong className="text-amber-300">نشر جديد (New deployment)</strong> (أو تعديل النشر واختيار <strong className="text-white">New version</strong>).
+                    <br />
+                    اختر النوع: <strong className="text-white">تطبيق ويب (Web app)</strong>، واضبط <strong className="text-red-300">"من يملك حق الوصول" (Who has access)</strong> على: <strong className="text-emerald-300 font-bold">أي شخص (Anyone)</strong>، ثم انسخ الرابط المنتهي بـ <code className="text-amber-300 bg-black/40 px-1 py-0.5 rounded font-mono text-xs">/exec</code> والصقه أدناه.
                   </p>
                 </div>
               </div>

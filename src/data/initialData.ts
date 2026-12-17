@@ -1,4 +1,4 @@
-import { Product, PubgAccount, UcPackage, LibyanCity, StoreSettings } from '../types';
+import { Product, PubgAccount, UcPackage, StoreSettings, HomepageConfig } from '../types';
 
 export const INITIAL_PRODUCTS: Product[] = [];
 
@@ -7,6 +7,38 @@ export const INITIAL_PUBG_ACCOUNTS: PubgAccount[] = [];
 export const INITIAL_UC_PACKAGES: UcPackage[] = [];
 
 export { LIBYAN_CITIES } from './libyanCities';
+
+export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
+  heroBadgeText: 'الوجهة الأولى للاعبين في ليبيا',
+  heroTitle: 'ارتقِ بمستوى',
+  heroHighlight: 'أدائك في اللعب',
+  heroSubtitle: 'في RTG Gear X، نوفر لك أقوى معدات الألعاب، حسابات ببجي النادرة، وشدات بأسعار تنافسية. جهز السيت أب الخاص بك وانطلق نحو الاحتراف.',
+  heroImage: '',
+  heroBannerText: '',
+  heroBannerEnabled: false,
+  heroCtaText: 'تصفح المتجر',
+  heroCtaTarget: 'products',
+  heroSecondaryCtaText: 'شحن شدات',
+  heroSecondaryCtaTarget: 'pubg_uc',
+  showFeaturesSection: true,
+  showCategoriesShowcase: true,
+  displayedCategories: [],
+  showFeaturedSection: true,
+  featuredTitle: 'المنتجات المميزة',
+  featuredProductIds: [],
+  showLatestSection: true,
+  latestTitle: 'أحدث المنتجات',
+  latestSubtitle: 'تصفح تشكيلتنا المميزة من معدات الجيمنج الاحترافية المضافة حديثاً',
+  latestMode: 'auto',
+  latestProductIds: [],
+  showBestSellingSection: true,
+  bestSellingTitle: 'الأكثر مبيعاً',
+  bestSellingProductIds: [],
+  showUcDeliverySection: true,
+  ucBannerTitle: 'شحن شدات PUBG الفوري وتوصيل لكافة مدن ليبيا',
+  ucBannerSubtitle: 'شحن فوري بالـ ID مع أسعار تنافسية وتوصيل سريع خلال 24-48 ساعة',
+  sectionOrder: ['hero', 'features', 'categories', 'featured', 'latest', 'best_selling', 'uc_banner', 'direct_order'],
+};
 
 export const INITIAL_STORE_SETTINGS: StoreSettings = {
   storeName: 'RTG GEAR X',
@@ -29,4 +61,5 @@ export const INITIAL_STORE_SETTINGS: StoreSettings = {
   shippingText: 'توصيل سريع لكافة المدن والمناطق الليبية (داخل طرابلس 15 - 20 د.ل، شرق وغرب طرابلس والزاوية وزوارة والماية 25 د.ل، وكافة المدن والمناطق).',
   hoursText: 'متواجدون على مدار الساعة عبر الواتساب لتلبية طلباتكم.',
   currency: 'د.ل',
+  homepage: DEFAULT_HOMEPAGE_CONFIG,
 };

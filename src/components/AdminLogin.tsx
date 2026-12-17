@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Lock, User, KeyRound, ShieldAlert, ArrowRight } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Lock, User, KeyRound, ShieldAlert, ArrowRight, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 
 interface AdminLoginProps {
@@ -8,36 +8,66 @@ interface AdminLoginProps {
 }
 
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel }) => {
-  const { adminCredentials } = useStore();
-  const [username, setUsername] = useState('');
+  const { adminAuthStatus, refreshAdminAuthStatus, completeAdminLogin } = useStore();
+  const [username, setUsername] = useState(adminAuthStatus?.usernameHint || 'admin');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Default credentials fallback
-  const ADMIN_USER = adminCredentials?.username || 'admin';
-  const ADMIN_PASS = adminCredentials?.password || 'rtg2026';
+  useEffect(() => {
+    refreshAdminAuthStatus().then((status) => {
+      if (status?.usernameHint) {
+        setUsername((prev) => prev || status.usernameHint || 'admin');
+      }
+    });
+  }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const isSetupMode = adminAuthStatus ? !adminAuthStatus.configured : false;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setLoading(true);
 
-    setTimeout(() => {
-      // Check stored custom admin credentials or defaults
-      const storedUser = localStorage.getItem('rtg_admin_user') || ADMIN_USER;
-      const storedPass = localStorage.getItem('rtg_admin_pass') || ADMIN_PASS;
+    const cleanUser = username.trim() || 'admin';
+    if (!password) {
+      setError('يرجى إدخال كلمة المرور');
+      return;
+    }
 
-      if (username.trim() === storedUser && password === storedPass) {
-        // Save session
-        sessionStorage.setItem('rtg_admin_authenticated', 'true');
-        setLoading(false);
-        onLoginSuccess();
-      } else {
-        setLoading(false);
-        setError('اسم المستخدم أو كلمة المرور غير صحيحة!');
+    if (isSetupMode) {
+      if (password.length < 6) {
+        setError('يجب أن تتكون كلمة المرور من 6 أحرف أو أرقام على الأقل');
+        return;
       }
-    }, 400);
+      if (password !== confirmPassword) {
+        setError('كلمة المرور وتأكيدها غير متطابقتين');
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const endpoint = isSetupMode ? '/api/admin/auth/claim' : '/api/admin/auth/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data?.token) {
+        setError(data?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!');
+        return;
+      }
+
+      await completeAdminLogin(data.token, data.username || cleanUser);
+      onLoginSuccess();
+    } catch {
+      setError('تعذر الاتصال بالخادم للتحقق من الصلاحيات. حاول مجدداً.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -48,12 +78,20 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
         <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
 
         <div className="text-center mb-8 relative z-10">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-red-600/10 border border-red-500/30 text-red-500 mb-4 shadow-inner">
-            <Lock className="w-8 h-8" />
+          <div className={`inline-flex items-center justify-center w-16 h-16 rounded-2xl border mb-4 shadow-inner ${
+            isSetupMode
+              ? 'bg-emerald-600/10 border-emerald-500/30 text-emerald-400'
+              : 'bg-red-600/10 border-red-500/30 text-red-500'
+          }`}>
+            {isSetupMode ? <ShieldCheck className="w-8 h-8" /> : <Lock className="w-8 h-8" />}
           </div>
-          <h2 className="text-2xl font-black text-white mb-2">تسجيل دخول الإدارة</h2>
-          <p className="text-xs text-slate-400">
-            صفحة خاصة بالمسؤولين فقط للتحكم في المنتجات والطلبات وجداول Google
+          <h2 className="text-2xl font-black text-white mb-2">
+            {isSetupMode ? 'تفعيل أمان لوحة الإدارة' : 'تسجيل دخول الإدارة'}
+          </h2>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            {isSetupMode
+              ? 'الإعداد الأولي: قم بتعيين اسم المستخدم وكلمة المرور المشفرة لحماية لوحة التحكم عبر الخادم.'
+              : 'صفحة خاصة بالمسؤولين فقط — يتم التحقق وتشفير الجلسة مباشرة عبر الخادم.'}
           </p>
         </div>
 
@@ -71,8 +109,10 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
             </label>
             <div className="relative">
               <input
+                id="admin-login-username"
                 type="text"
                 required
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="اسم المستخدم"
@@ -84,12 +124,14 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
 
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
-              كلمة المرور (Password)
+              {isSetupMode ? 'كلمة المرور الجديدة (6 أحرف فأكثر)' : 'كلمة المرور (Password)'}
             </label>
             <div className="relative">
               <input
+                id="admin-login-password"
                 type="password"
                 required
+                autoComplete={isSetupMode ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -99,8 +141,30 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
             </div>
           </div>
 
+          {isSetupMode && (
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1.5 text-right">
+                تأكيد كلمة المرور الجديدة
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-login-confirm-password"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-[#181b27] border border-white/10 rounded-xl py-3 px-4 pr-10 text-white text-sm outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/50 transition-all text-right"
+                />
+                <CheckCircle2 className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 right-3 pointer-events-none" />
+              </div>
+            </div>
+          )}
+
           <div className="pt-2">
             <button
+              id="admin-login-submit-btn"
               type="submit"
               disabled={loading}
               className="w-full py-3.5 px-4 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white rounded-xl font-bold text-sm shadow-xl shadow-red-950/50 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
@@ -110,7 +174,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
               ) : (
                 <>
                   <Lock className="w-4 h-4" />
-                  <span>دخول إلى لوحة التحكم</span>
+                  <span>{isSetupMode ? 'تفعيل وحفظ بيانات الإدارة' : 'دخول إلى لوحة التحكم'}</span>
                 </>
               )}
             </button>
@@ -126,7 +190,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
             <ArrowRight className="w-3.5 h-3.5" />
             <span>العودة للمتجر</span>
           </button>
-          <span className="text-[11px] text-slate-500">RTG Gear X Security</span>
+          <span className="text-[11px] text-slate-500">Server-Verified Auth</span>
         </div>
       </div>
     </div>

@@ -1,5 +1,31 @@
 export type Category = string;
 
+export type CategoryStatus = 'نشط' | 'غير نشط';
+
+export interface CategoryItem {
+  id: string;
+  name: string;
+  slug: string;
+  status: CategoryStatus;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  productCount?: number;
+}
+
+export interface SimilarCategoryItemSummary {
+  id: string;
+  name: string;
+  productCount: number;
+  status: CategoryStatus;
+}
+
+export interface SimilarCategoryGroup {
+  key: string;
+  reason: string;
+  categories: SimilarCategoryItemSummary[];
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -11,7 +37,9 @@ export interface Product {
   tag?: string;
   description: string;
   inStock: boolean;
+  isVisible?: boolean; // إظهار أو إخفاء المنتج عن الزوار مع بقائه في لوحة الأدمن
   featured?: boolean;
+  salesCount?: number;
 }
 
 export interface PubgAccount {
@@ -121,6 +149,7 @@ export interface Order {
   altPhone?: string;
   city?: string;
   region?: string;
+  deliveryFee?: string;
   paymentMethod?: string;
   pubgId?: string;
   packageName?: string;
@@ -134,6 +163,55 @@ export interface Order {
   date: string;
   status: 'pending' | 'processing' | 'completed' | 'cancelled';
   notes?: string;
+  sheetSource?: string;
+}
+
+export type HomepageSectionKey =
+  | 'hero'
+  | 'features'
+  | 'categories'
+  | 'featured'
+  | 'latest'
+  | 'best_selling'
+  | 'uc_banner'
+  | 'direct_order';
+
+export interface HomepageConfig {
+  heroBadgeText: string;
+  heroTitle: string;
+  heroHighlight: string;
+  heroSubtitle: string;
+  heroImage?: string;
+  heroBannerText?: string;
+  heroBannerEnabled?: boolean;
+  heroCtaText: string;
+  heroCtaTarget: 'products' | 'pubg_uc' | 'pubg_accounts' | 'contact' | 'delivery_rates';
+  heroSecondaryCtaText: string;
+  heroSecondaryCtaTarget: 'products' | 'pubg_uc' | 'pubg_accounts' | 'contact' | 'delivery_rates';
+  showFeaturesSection: boolean;
+  showCategoriesShowcase: boolean;
+  displayedCategories: string[];
+  showFeaturedSection: boolean;
+  featuredTitle: string;
+  featuredProductIds: string[];
+  showLatestSection: boolean;
+  latestTitle: string;
+  latestSubtitle: string;
+  latestMode: 'auto' | 'manual';
+  latestProductIds: string[];
+  showBestSellingSection: boolean;
+  bestSellingTitle: string;
+  bestSellingProductIds: string[];
+  showUcDeliverySection: boolean;
+  ucBannerTitle: string;
+  ucBannerSubtitle: string;
+  sectionOrder: HomepageSectionKey[];
+}
+
+export interface AdminAuthStatus {
+  configured: boolean;
+  hasEnvPasscode: boolean;
+  usernameHint?: string;
 }
 
 export interface LibyanCity {
@@ -188,6 +266,6 @@ export interface StoreSettings {
   currency: string;
   logoUrl?: string;
   adminUsername?: string;
-  adminPassword?: string;
   categories?: string[];
+  homepage?: HomepageConfig;
 }

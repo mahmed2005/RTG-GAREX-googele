@@ -1,15 +1,24 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Product, PubgAccount, UcPackage, CartItem, Order, StoreSettings, LibyanCity, PubgSellSubmission, DeliveryCityRate } from '../types';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { Product, PubgAccount, UcPackage, CartItem, Order, StoreSettings, LibyanCity, PubgSellSubmission, DeliveryCityRate, CategoryItem, CategoryStatus, SimilarCategoryGroup, HomepageConfig, AdminAuthStatus } from '../types';
 import { GoogleSheetsService } from '../services/googleSheets';
 import { AppsScriptService } from '../services/appsScript';
 import { ALL_DELIVERY_RATES } from '../data/deliveryData';
 import { safeStorage } from '../utils/safeStorage';
+import {
+  getAdminAuthHeaders,
+  getAdminToken,
+  setAdminSession,
+  clearAdminSession,
+  purgeLegacyAdminStorage,
+  generateIdempotencyKey,
+} from '../utils/adminAuth';
 import { 
   INITIAL_PRODUCTS, 
   INITIAL_PUBG_ACCOUNTS, 
   INITIAL_UC_PACKAGES, 
   LIBYAN_CITIES, 
-  INITIAL_STORE_SETTINGS 
+  INITIAL_STORE_SETTINGS,
+  DEFAULT_HOMEPAGE_CONFIG
 } from '../data/initialData';
 
 export type PageType = 'home' | 'products' | 'product_detail' | 'pubg_accounts' | 'pubg_uc' | 'delivery_rates' | 'contact' | 'admin';
@@ -89,6 +98,7 @@ interface StoreContextType {
   togglePubgSold: (id: string, isSold: boolean) => Promise<void>;
   toggleUcPackageStock: (id: string, isAvailable: boolean) => Promise<void>;
   toggleProductStock: (id: string, inStock: boolean) => Promise<void>;
+  toggleProductVisibility: (id: string, isVisible: boolean) => Promise<void>;
   buyNowDirect: (product: Product, quantity?: number) => void;
   approvePubgSubmission: (id: string) => void;
   rejectPubgSubmission: (id: string) => void;
@@ -119,7 +129,9 @@ interface StoreContextType {
   syncDeliveryRatesToSheets: () => Promise<boolean>;
 
   updateSettings: (newSettings: Partial<StoreSettings>) => void;
-  updateOrderStatus: (orderId: string, status: Order['status']) => void;
+  updateHomepageConfig: (homepage: HomepageConfig) => Promise<void>;
+  fetchOrdersFromSheets: () => Promise<Order[]>;
+  updateOrderStatus: (orderId: string, status: Order['status']) => Promise<void>;
   deleteOrder: (orderId: string) => void;
   resetToDefaults: () => void;
 
@@ -130,26 +142,43 @@ interface StoreContextType {
 
   // Dynamic Categories Management
   categories: string[];
+  categoryItems: CategoryItem[];
+  similarCategoryGroups: SimilarCategoryGroup[];
+  isCategoriesLoading: boolean;
+  categoriesError: string | null;
+  fetchCategoriesFromSheets: () => Promise<{ success: boolean; error?: string }>;
+  syncCategoriesWithProductsFromSheets: () => Promise<{ success: boolean; message?: string; addedFromProducts?: string[]; error?: string }>;
+  mergeCategoryItems: (sourceId: string, targetId: string) => Promise<{ success: boolean; message: string; movedProductsCount?: number }>;
+  addCategoryItem: (data: { name: string; slug?: string; status?: CategoryStatus; sortOrder?: number }) => Promise<{ success: boolean; message: string }>;
+  updateCategoryItem: (id: string, data: Partial<CategoryItem>) => Promise<{ success: boolean; message: string }>;
+  deleteCategoryItem: (id: string) => Promise<{ success: boolean; message: string }>;
+  toggleCategoryItemStatus: (id: string, status?: CategoryStatus) => Promise<{ success: boolean; message: string }>;
+  reorderCategoryItems: (items: { id: string; sortOrder: number }[]) => Promise<{ success: boolean; message: string }>;
   addCategory: (name: string) => Promise<boolean>;
   deleteCategory: (name: string) => Promise<boolean>;
   saveCategoriesToSheets: (cats: string[]) => Promise<boolean>;
 
-  // Admin Credentials Management (Username & Password)
-  adminCredentials: { username: string; password: string };
-  updateAdminCredentials: (oldUser: string, oldPass: string, newUser: string, newPass: string) => Promise<{ success: boolean; message: string }>;
+  // Server-Verified Admin Auth Session
+  adminAuthStatus: AdminAuthStatus | null;
+  isAdminAuthenticated: boolean;
+  adminUsername: string;
+  refreshAdminAuthStatus: () => Promise<AdminAuthStatus | null>;
+  completeAdminLogin: (token: string, username: string) => Promise<void>;
+  logoutAdmin: () => Promise<void>;
+  changeAdminCredentials: (currentPassword: string, newUsername: string, newPassword: string) => Promise<{ success: boolean; message: string }>;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
 
 export const DEFAULT_CATEGORIES: string[] = [
   'الكل',
-  'كاميرات مراقبة',
+  'كاميرات المراقبة',
   'سماعات',
   'مبردات',
   'كروت شاشة',
-  'ميكروفونات',
-  'كيبورد',
-  'ماوس',
+  'مايكروفونات',
+  'كيبوردات',
+  'ماوسات',
   'إكسسوارات',
 ];
 
@@ -163,7 +192,6 @@ const STORAGE_KEYS = {
   CART: 'rtg_cart_v4_unified',
   PUBG_SUBMISSIONS: 'rtg_pubg_submissions_v4_unified',
   CATEGORIES: 'rtg_categories_v4_unified',
-  ADMIN_CREDENTIALS: 'rtg_admin_credentials_v4',
 };
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -236,14 +264,37 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [categories, setCategories] = useState<string[]>(() =>
     safeStorage.getItem<string[]>(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES)
   );
+  const [categoryItems, setCategoryItems] = useState<CategoryItem[]>([]);
+  const [similarCategoryGroups, setSimilarCategoryGroups] = useState<SimilarCategoryGroup[]>([]);
+  const [isCategoriesLoading, setIsCategoriesLoading] = useState<boolean>(false);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
 
-  const [adminCredentials, setAdminCredentials] = useState<{ username: string; password: string }>(() => {
-    const saved = safeStorage.getItem<{ username: string; password: string }>(STORAGE_KEYS.ADMIN_CREDENTIALS, {
-      username: localStorage.getItem('rtg_admin_user') || 'admin',
-      password: localStorage.getItem('rtg_admin_pass') || 'rtg2026',
-    });
-    return saved;
-  });
+  const [adminAuthStatus, setAdminAuthStatus] = useState<AdminAuthStatus | null>(null);
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(false);
+  const [adminUsername, setAdminUsername] = useState<string>('admin');
+  const orderSubmissionGuardRef = useRef<number>(0);
+
+  const refreshAdminAuthStatus = async (): Promise<AdminAuthStatus | null> => {
+    try {
+      const res = await fetch('/api/admin/auth/status');
+      if (res.ok) {
+        const data = await res.json();
+        const statusObj: AdminAuthStatus = {
+          configured: Boolean(data.configured),
+          hasEnvPasscode: Boolean(data.hasEnvPasscode),
+          usernameHint: data.usernameHint || 'admin',
+        };
+        setAdminAuthStatus(statusObj);
+        if (!getAdminToken() && statusObj.usernameHint) {
+          setAdminUsername(statusObj.usernameHint);
+        }
+        return statusObj;
+      }
+    } catch {
+      // ignore auth status poll errors
+    }
+    return null;
+  };
 
   // Trigger notification when data is loaded for the first time
   useEffect(() => {
@@ -261,7 +312,291 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setDataLoadedMessage(null);
   };
 
+  const applyCategoryItems = (
+    items: CategoryItem[],
+    syncServer: boolean = false,
+    simGroups?: SimilarCategoryGroup[]
+  ) => {
+    const sorted = [...items].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    setCategoryItems(sorted);
+    if (Array.isArray(simGroups)) {
+      setSimilarCategoryGroups(simGroups);
+    }
+
+    const activeNames = ['الكل'];
+    for (const item of sorted) {
+      if (item.status === 'نشط' && item.name && !activeNames.includes(item.name)) {
+        activeNames.push(item.name);
+      }
+    }
+    setCategories(activeNames);
+    safeStorage.setItem(STORAGE_KEYS.CATEGORIES, activeNames);
+
+    if (selectedCategory !== 'الكل' && !activeNames.includes(selectedCategory)) {
+      setSelectedCategory('الكل');
+    }
+
+    if (syncServer && getAdminToken()) {
+      fetch('/api/store/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+        body: JSON.stringify({
+          categories: activeNames,
+          categoryItems: sorted,
+          ...(Array.isArray(simGroups) ? { similarCategoryGroups: simGroups } : {}),
+        }),
+      }).catch(() => {});
+    }
+  };
+
+  const fetchCategoriesFromSheets = async (): Promise<{ success: boolean; error?: string }> => {
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      const msg = 'لم يتم ضبط رابط Google Apps Script. يرجى إعداده في تبويب ربط الشيت.';
+      setCategoriesError(msg);
+      setCategoryItems([]);
+      setSimilarCategoryGroups([]);
+      return { success: false, error: msg };
+    }
+
+    setIsCategoriesLoading(true);
+    setCategoriesError(null);
+    try {
+      const res = await AppsScriptService.fetchCategoriesWithMeta(cfg.webAppUrl, false);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return { success: true };
+    } catch (err: any) {
+      const errMsg = err?.message || 'فشل الاتصال بـ Google Sheets لجلب التصنيفات';
+      setCategoriesError(errMsg);
+      setCategoryItems([]);
+      setSimilarCategoryGroups([]);
+      return { success: false, error: errMsg };
+    } finally {
+      setIsCategoriesLoading(false);
+    }
+  };
+
+  const syncCategoriesWithProductsFromSheets = async (): Promise<{
+    success: boolean;
+    message?: string;
+    addedFromProducts?: string[];
+    error?: string;
+  }> => {
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      const msg = 'لم يتم ضبط رابط Google Apps Script. يرجى إعداده في تبويب ربط الشيت.';
+      setCategoriesError(msg);
+      return { success: false, error: msg };
+    }
+
+    setIsCategoriesLoading(true);
+    setCategoriesError(null);
+    try {
+      const res = await AppsScriptService.syncCategoriesWithProducts(cfg.webAppUrl);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return {
+        success: true,
+        message: res.message,
+        addedFromProducts: res.addedFromProducts,
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'فشل مزامنة التصنيفات مع المنتجات في Google Sheets';
+      setCategoriesError(errMsg);
+      return { success: false, error: errMsg };
+    } finally {
+      setIsCategoriesLoading(false);
+    }
+  };
+
+  const mergeCategoryItems = async (
+    sourceId: string,
+    targetId: string
+  ): Promise<{ success: boolean; message: string; movedProductsCount?: number }> => {
+    const sourceCat = categoryItems.find((c) => c.id === sourceId);
+    const targetCat = categoryItems.find((c) => c.id === targetId);
+    if (!sourceCat || !targetCat) {
+      return { success: false, message: 'لم يتم العثور على التصنيفات المحددة للدمج' };
+    }
+
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.mergeCategories(cfg.webAppUrl, sourceId, targetId);
+      const srcNorm = sourceCat.name.trim().toLowerCase();
+      const updatedProducts = products.map((p) =>
+        (p.category || '').trim().toLowerCase() === srcNorm
+          ? { ...p, category: targetCat.name }
+          : p
+      );
+      setProducts(updatedProducts);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      if (getAdminToken()) {
+        fetch('/api/store/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+          body: JSON.stringify({ products: updatedProducts }),
+        }).catch(() => {});
+      }
+
+      return {
+        success: true,
+        message: res.message,
+        movedProductsCount: res.movedProductsCount,
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'تعذر دمج التصنيفين في Google Sheets' };
+    }
+  };
+
+  const addCategoryItem = async (data: {
+    name: string;
+    slug?: string;
+    status?: CategoryStatus;
+    sortOrder?: number;
+  }): Promise<{ success: boolean; message: string }> => {
+    const trimmed = data.name.trim();
+    if (!trimmed) {
+      return { success: false, message: 'يرجى كتابة اسم التصنيف' };
+    }
+    if (trimmed === 'الكل') {
+      return { success: false, message: 'لا يمكن إضافة تصنيف باسم "الكل"' };
+    }
+    if (categoryItems.some((c) => c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+      return { success: false, message: `التصنيف "${trimmed}" موجود بالفعل ولا يمكن تكراره` };
+    }
+
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.addCategoryItem(cfg.webAppUrl, { ...data, name: trimmed });
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      setCategoriesError(null);
+      return { success: true, message: res.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'فشل إضافة التصنيف في Google Sheets' };
+    }
+  };
+
+  const updateCategoryItem = async (
+    id: string,
+    data: Partial<CategoryItem>
+  ): Promise<{ success: boolean; message: string }> => {
+    const existingItem = categoryItems.find((c) => c.id === id);
+    if (data.name !== undefined) {
+      const trimmed = data.name.trim();
+      if (!trimmed) {
+        return { success: false, message: 'اسم التصنيف لا يمكن أن يكون فارغاً' };
+      }
+      if (trimmed === 'الكل') {
+        return { success: false, message: 'لا يمكن استخدام الاسم المحجوز "الكل"' };
+      }
+      if (categoryItems.some((c) => c.id !== id && c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+        return { success: false, message: `يوجد تصنيف آخر بنفس الاسم "${trimmed}"` };
+      }
+    }
+
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.updateCategoryItem(cfg.webAppUrl, id, data);
+      if (existingItem && data.name && existingItem.name.trim() !== data.name.trim()) {
+        const oldNorm = existingItem.name.trim().toLowerCase();
+        const newNameClean = data.name.trim();
+        const updatedProducts = products.map((p) =>
+          (p.category || '').trim().toLowerCase() === oldNorm
+            ? { ...p, category: newNameClean }
+            : p
+        );
+        setProducts(updatedProducts);
+      }
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return { success: true, message: res.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'فشل تعديل التصنيف في Google Sheets' };
+    }
+  };
+
+  const deleteCategoryItem = async (id: string): Promise<{ success: boolean; message: string }> => {
+    const target = categoryItems.find((c) => c.id === id);
+    if (!target) {
+      return { success: false, message: 'لم يتم العثور على التصنيف' };
+    }
+    if (target.name === 'الكل') {
+      return { success: false, message: 'لا يمكن حذف قسم "الكل" الأساسي' };
+    }
+
+    const linkedProds = products.filter(
+      (p) => (p.category || '').trim().toLowerCase() === target.name.trim().toLowerCase()
+    );
+    const countCheck = Math.max(linkedProds.length, target.productCount || 0);
+    if (countCheck > 0) {
+      return {
+        success: false,
+        message: `لا يمكن حذف تصنيف "${target.name}" لأنه مرتبط بعدد (${countCheck}) منتج في المتجر. يرجى تعديل تصنيف تلك المنتجات أولاً قبل الحذف.`,
+      };
+    }
+
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.deleteCategoryItem(cfg.webAppUrl, id);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return { success: true, message: res.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'تعذر حذف التصنيف من Google Sheets' };
+    }
+  };
+
+  const toggleCategoryItemStatus = async (
+    id: string,
+    status?: CategoryStatus
+  ): Promise<{ success: boolean; message: string }> => {
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.toggleCategoryItemStatus(cfg.webAppUrl, id, status);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return { success: true, message: res.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'تعذر تغيير حالة التصنيف في Google Sheets' };
+    }
+  };
+
+  const reorderCategoryItems = async (
+    items: { id: string; sortOrder: number }[]
+  ): Promise<{ success: boolean; message: string }> => {
+    const cfg = AppsScriptService.getConfig();
+    if (!cfg.webAppUrl) {
+      return { success: false, message: 'لم يتم ربط Google Apps Script' };
+    }
+
+    try {
+      const res = await AppsScriptService.reorderCategoryItems(cfg.webAppUrl, items);
+      applyCategoryItems(res.categories, true, res.similarGroups);
+      return { success: true, message: res.message };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'تعذر حفظ ترتيب التصنيفات في Google Sheets' };
+    }
+  };
+
   const addCategory = async (name: string): Promise<boolean> => {
+    const res = await addCategoryItem({ name });
+    if (res.success) return true;
     const trimmed = name.trim();
     if (!trimmed) return false;
     if (categories.includes(trimmed)) return false;
@@ -283,6 +618,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteCategory = async (name: string): Promise<boolean> => {
     if (name === 'الكل') return false;
+    const matchItem = categoryItems.find((c) => c.name === name);
+    if (matchItem) {
+      const res = await deleteCategoryItem(matchItem.id);
+      return res.success;
+    }
+
     const newCats = categories.filter((c) => c !== name);
     setCategories(newCats);
     safeStorage.setItem(STORAGE_KEYS.CATEGORIES, newCats);
@@ -315,52 +656,117 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const updateAdminCredentials = async (
-    oldUser: string,
-    oldPass: string,
-    newUser: string,
-    newPass: string
-  ): Promise<{ success: boolean; message: string }> => {
-    const currentStoredUser = localStorage.getItem('rtg_admin_user') || adminCredentials.username || 'admin';
-    const currentStoredPass = localStorage.getItem('rtg_admin_pass') || adminCredentials.password || 'rtg2026';
-
-    if (oldUser.trim() !== currentStoredUser || oldPass !== currentStoredPass) {
-      return { success: false, message: 'اسم المستخدم القديم أو كلمة المرور القديمة غير صحيحة!' };
+  const fetchAdminStoreData = async () => {
+    const token = getAdminToken();
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/store', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          clearAdminSession();
+          setIsAdminAuthenticated(false);
+        }
+        return;
+      }
+      const data = await res.json();
+      if (data && data.status === 'success') {
+        if (Array.isArray(data.orders)) {
+          setOrders((prev) => {
+            const byId = new Map<string, Order>();
+            for (const o of data.orders as Order[]) {
+              if (o?.id) byId.set(o.id, o);
+            }
+            for (const o of prev) {
+              if (o?.id && !byId.has(o.id)) byId.set(o.id, o);
+            }
+            return Array.from(byId.values());
+          });
+        }
+        if (Array.isArray(data.pubgSubmissions)) {
+          setPubgSubmissions(data.pubgSubmissions);
+        }
+        if (Array.isArray(data.allPubgAccounts)) {
+          setAllPubgAccounts(data.allPubgAccounts);
+        }
+      }
+    } catch (err) {
+      console.warn('Admin store fetch error:', err);
     }
+  };
 
-    if (!newUser.trim() || !newPass.trim()) {
+  const completeAdminLogin = async (token: string, username: string) => {
+    setAdminSession(token, username);
+    setAdminUsername(username || 'admin');
+    setIsAdminAuthenticated(true);
+    await fetchAdminStoreData();
+    refreshFromAppsScript();
+  };
+
+  const logoutAdmin = async () => {
+    const token = getAdminToken();
+    if (token) {
+      fetch('/api/admin/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    clearAdminSession();
+    setIsAdminAuthenticated(false);
+    await refreshAdminAuthStatus();
+  };
+
+  const changeAdminCredentials = async (
+    currentPassword: string,
+    newUsername: string,
+    newPassword: string
+  ): Promise<{ success: boolean; message: string }> => {
+    if (!newUsername.trim() || !newPassword.trim()) {
       return { success: false, message: 'يرجى إدخال اسم المستخدم الجديد وكلمة المرور الجديدة' };
     }
 
-    const updatedCreds = {
-      username: newUser.trim(),
-      password: newPass.trim(),
-    };
-
-    setAdminCredentials(updatedCreds);
-    safeStorage.setItem(STORAGE_KEYS.ADMIN_CREDENTIALS, updatedCreds);
-    localStorage.setItem('rtg_admin_user', updatedCreds.username);
-    localStorage.setItem('rtg_admin_pass', updatedCreds.password);
-
-    setSettings((prev) => ({
-      ...prev,
-      adminUsername: updatedCreds.username,
-      adminPassword: updatedCreds.password,
-    }));
-
-    const cfg = AppsScriptService.getConfig();
-    if (cfg.webAppUrl) {
-      try {
-        await AppsScriptService.saveAdminCredentials(cfg.webAppUrl, updatedCreds.username, updatedCreds.password);
-      } catch (err) {
-        console.warn('Could not sync admin credentials to Google Sheets immediately:', err);
+    try {
+      const res = await fetch('/api/admin/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAdminAuthHeaders(),
+        },
+        body: JSON.stringify({
+          currentPassword,
+          newUsername: newUsername.trim(),
+          newPassword: newPassword.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.status === 'error') {
+        return { success: false, message: data?.message || 'تعذر تحديث بيانات دخول الأدمن' };
       }
-    }
 
-    return { 
-      success: true, 
-      message: 'تم حفظ وتحديث بيانات دخول الأدمن بنجاح في Google Sheets والمتجر!' 
-    };
+      const finalUsername = data.username || newUsername.trim();
+      if (data.token) {
+        setAdminSession(data.token, finalUsername);
+      }
+      setAdminUsername(finalUsername);
+      setSettings((prev) => ({
+        ...prev,
+        adminUsername: finalUsername,
+      }));
+      await refreshAdminAuthStatus();
+
+      const cfg = AppsScriptService.getConfig();
+      if (cfg.webAppUrl) {
+        AppsScriptService.saveAdminCredentials(cfg.webAppUrl, finalUsername).catch(() => {});
+      }
+
+      return {
+        success: true,
+        message: 'تم تشفير وتحديث بيانات دخول الأدمن في الخادم بنجاح!',
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'حدث خطأ أثناء الاتصال بالخادم' };
+    }
   };
 
   // Fetch live store data from backend API (/api/store) and optionally Google Apps Script
@@ -387,8 +793,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (Array.isArray(data.deliveryRates) && data.deliveryRates.length > 0) {
             setDeliveryRates(data.deliveryRates);
           }
+          if (Array.isArray(data.categoryItems) && data.categoryItems.length > 0) {
+            applyCategoryItems(data.categoryItems, false, data.similarCategoryGroups);
+          } else if (Array.isArray(data.categories) && data.categories.length > 0) {
+            setCategories(data.categories);
+            safeStorage.setItem(STORAGE_KEYS.CATEGORIES, data.categories);
+          }
           if (data.settings && typeof data.settings === 'object') {
-            setSettings((prev) => ({ ...prev, ...data.settings }));
+            setSettings((prev) => ({
+              ...prev,
+              ...data.settings,
+              homepage: data.settings.homepage || prev.homepage || DEFAULT_HOMEPAGE_CONFIG,
+            }));
           }
 
           // Unblock loading state immediately so products display in less than 1 second!
@@ -461,38 +877,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (data.deliveryRates && Array.isArray(data.deliveryRates)) {
         setDeliveryRates(data.deliveryRates);
       }
-      if (data.categories && Array.isArray(data.categories) && data.categories.length > 0) {
+      if (data.categoryItems && Array.isArray(data.categoryItems)) {
+        applyCategoryItems(data.categoryItems, false, data.similarCategoryGroups);
+        setCategoriesError(null);
+      } else if (data.categories && Array.isArray(data.categories) && data.categories.length > 0) {
         setCategories(data.categories);
         safeStorage.setItem(STORAGE_KEYS.CATEGORIES, data.categories);
       }
-      if (data.adminCredentials && data.adminCredentials.username && data.adminCredentials.password) {
-        const creds = { username: data.adminCredentials.username, password: data.adminCredentials.password };
-        setAdminCredentials(creds);
-        safeStorage.setItem(STORAGE_KEYS.ADMIN_CREDENTIALS, creds);
-        localStorage.setItem('rtg_admin_user', creds.username);
-        localStorage.setItem('rtg_admin_pass', creds.password);
+      if (data.orders && Array.isArray(data.orders)) {
+        setOrders((prev) => {
+          const byId = new Map<string, Order>();
+          for (const o of data.orders as Order[]) {
+            if (o?.id) byId.set(o.id, o);
+          }
+          for (const o of prev) {
+            if (o?.id && !byId.has(o.id)) byId.set(o.id, o);
+          }
+          return Array.from(byId.values());
+        });
       }
       if (data.settings && typeof data.settings === 'object') {
-        setSettings((prev) => ({ ...prev, ...data.settings }));
+        setSettings((prev) => ({
+          ...prev,
+          ...data.settings,
+          homepage: data.settings?.homepage || prev.homepage || DEFAULT_HOMEPAGE_CONFIG,
+        }));
       }
 
-      // Sync fetched Apps Script data to backend server
-      const normalizedAccountsForSync = data.pubgAccounts ? normalizeAccounts(data.pubgAccounts) : [];
-      const normalizedAllForSync = data.allPubgAccounts ? normalizeAccounts(data.allPubgAccounts) : normalizedAccountsForSync;
+      // Sync fetched Apps Script data to backend server only when admin session is active
+      if (getAdminToken()) {
+        const normalizedAccountsForSync = data.pubgAccounts ? normalizeAccounts(data.pubgAccounts) : [];
+        const normalizedAllForSync = data.allPubgAccounts ? normalizeAccounts(data.allPubgAccounts) : normalizedAccountsForSync;
 
-      fetch('/api/store/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          products: data.products || [],
-          pubgAccounts: normalizedAccountsForSync,
-          allPubgAccounts: normalizedAllForSync,
-          ucPackages: data.ucPackages || [],
-          deliveryRates: data.deliveryRates || deliveryRates,
-          settings: data.settings,
-          pubgSubmissions: data.pubgSubmissions || [],
-        }),
-      }).catch(() => {});
+        fetch('/api/store/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+          body: JSON.stringify({
+            products: data.products || [],
+            pubgAccounts: normalizedAccountsForSync,
+            allPubgAccounts: normalizedAllForSync,
+            ucPackages: data.ucPackages || [],
+            deliveryRates: data.deliveryRates || deliveryRates,
+            categories: data.categories,
+            categoryItems: data.categoryItems,
+            similarCategoryGroups: data.similarCategoryGroups,
+            settings: data.settings,
+            pubgSubmissions: data.pubgSubmissions || [],
+            ...(Array.isArray(data.orders) ? { orders: data.orders } : {}),
+          }),
+        }).catch(() => {});
+      }
     } catch (e) {
       console.warn('Could not auto-fetch from Google Apps Script:', e);
     } finally {
@@ -501,8 +935,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Auto-fetch on mount, interval polling, and window/tab focus
+  // Auto-fetch on mount, purge legacy plaintext storage, interval polling, and window/tab focus
   useEffect(() => {
+    purgeLegacyAdminStorage();
+    refreshAdminAuthStatus();
     // Immediate initial sync (instant server response first, background Apps Script sync second)
     fetchServerData();
     refreshFromAppsScript();
@@ -623,19 +1059,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     window.open(url, '_blank');
   };
 
-  // Helper to record order into connected Google Sheet / Apps Script if configured
-  const syncOrderToGoogleSheets = (order: Order) => {
-    // 1. OAuth Sheets API if configured
+  // Helper to record order into local server + connected Google Sheet / Apps Script with Idempotency
+  const syncOrderToGoogleSheets = (order: Order, idempotencyKey: string) => {
+    // 1. Persist order to local server database with idempotency protection
+    fetch('/api/store/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...order, idempotencyKey }),
+    }).catch(() => {});
+
+    // 2. OAuth Sheets API if configured
     const config = GoogleSheetsService.getConfig();
     const token = GoogleSheetsService.getStoredToken();
     if (config.spreadsheetId && token) {
       GoogleSheetsService.appendOrderToSheet(token, config.spreadsheetId, order).catch(() => {});
     }
 
-    // 2. Apps Script Web App backend if configured
+    // 3. Apps Script Web App backend if configured (with idempotencyKey)
     const appsScriptConfig = AppsScriptService.getConfig();
     if (appsScriptConfig.webAppUrl) {
-      AppsScriptService.submitOrder(appsScriptConfig.webAppUrl, order).catch(() => {});
+      AppsScriptService.submitOrder(appsScriptConfig.webAppUrl, order, idempotencyKey).catch(() => {});
     }
   };
 
@@ -651,15 +1094,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     paymentMethod: string;
   }) => {
     if (cart.length === 0) return;
+    const nowMs = Date.now();
+    if (nowMs - orderSubmissionGuardRef.current < 1500) return;
+    orderSubmissionGuardRef.current = nowMs;
 
+    const idempotencyKey = generateIdempotencyKey('gear_order');
     const newOrder: Order = {
-      id: `ORD-${Date.now()}`,
+      id: `ORD-${nowMs}`,
       type: 'gear',
       customerName: customerData.name,
       phone: customerData.phone,
       altPhone: customerData.altPhone,
       city: customerData.city,
       region: customerData.region || customerData.city,
+      deliveryFee: customerData.deliveryFee !== undefined ? String(customerData.deliveryFee) : undefined,
       notes: customerData.notes,
       paymentMethod: customerData.paymentMethod,
       items: cart.map((c) => ({
@@ -674,7 +1122,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setOrders((prev) => [newOrder, ...prev]);
-    syncOrderToGoogleSheets(newOrder);
+    syncOrderToGoogleSheets(newOrder, idempotencyKey);
 
     // Build WhatsApp message format matching video exactly:
     let message = `*طلب جديد من RTG Gear X* 🎮\n\n`;
@@ -725,8 +1173,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const totalUc = orderData.pkg.ucAmount + orderData.pkg.bonusUc;
     const pkgName = `${orderData.pkg.ucAmount} UC ${orderData.pkg.bonusUc > 0 ? `(+${orderData.pkg.bonusUc} مجاناً)` : ''}`;
 
+    const nowMs = Date.now();
+    if (nowMs - orderSubmissionGuardRef.current < 1500) return;
+    orderSubmissionGuardRef.current = nowMs;
+
+    const idempotencyKey = generateIdempotencyKey('uc_order');
     const newOrder: Order = {
-      id: `UC-${Date.now()}`,
+      id: `UC-${nowMs}`,
       type: 'pubg_uc',
       customerName: orderData.name,
       phone: orderData.phone,
@@ -738,7 +1191,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setOrders((prev) => [newOrder, ...prev]);
-    syncOrderToGoogleSheets(newOrder);
+    syncOrderToGoogleSheets(newOrder, idempotencyKey);
 
     // Build UC WhatsApp message matching video:
     const now = new Date();
@@ -762,8 +1215,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     name: string;
     phone: string;
   }) => {
+    const nowMs = Date.now();
+    if (nowMs - orderSubmissionGuardRef.current < 1500) return;
+    orderSubmissionGuardRef.current = nowMs;
+
+    const idempotencyKey = generateIdempotencyKey('acc_order');
     const newOrder: Order = {
-      id: `ACC-${Date.now()}`,
+      id: `ACC-${nowMs}`,
       type: 'pubg_account',
       customerName: customerData.name,
       phone: customerData.phone,
@@ -774,7 +1232,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     setOrders((prev) => [newOrder, ...prev]);
-    syncOrderToGoogleSheets(newOrder);
+    syncOrderToGoogleSheets(newOrder, idempotencyKey);
 
     let message = `*طلب شراء حساب PUBG – RTG Gear X* 👑\n\n`;
     message += `👤 *الاسم:* ${customerData.name}\n`;
@@ -916,17 +1374,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // Admin CRUD for Products
+  const syncLocalCategoryCounts = (nextProducts: Product[]) => {
+    setCategoryItems((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      return prev.map((cat) => {
+        const cNorm = cat.name.trim().toLowerCase();
+        const count = nextProducts.filter((p) => (p.category || '').trim().toLowerCase() === cNorm).length;
+        return { ...cat, productCount: count };
+      });
+    });
+  };
+
   const addProduct = (product: Omit<Product, 'id'>) => {
     const newProduct: Product = {
       ...product,
+      isVisible: product.isVisible !== false,
       id: `prod-${Date.now()}`,
     };
-    setProducts((prev) => [newProduct, ...prev]);
+    const nextList = [newProduct, ...products];
+    setProducts(nextList);
+    syncLocalCategoryCounts(nextList);
 
-    // Save to local server
+    // Save to local server (authenticated admin)
     fetch('/api/store/product', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(newProduct),
     }).catch(() => {});
 
@@ -940,16 +1412,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateProduct = (id: string, updated: Partial<Product>) => {
     const updatedList = products.map((item) => (item.id === id ? { ...item, ...updated } : item));
     setProducts(updatedList);
+    syncLocalCategoryCounts(updatedList);
 
-    // Sync state to server immediately
-    fetch(`/api/store/product/${id}`, {
+    // Sync state to server immediately (authenticated admin)
+    fetch(`/api/store/product/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(updated),
     }).catch(() => {});
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ products: updatedList }),
     }).catch(() => {});
 
@@ -962,12 +1435,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deleteProduct = (id: string) => {
     const updatedList = products.filter((item) => item.id !== id);
     setProducts(updatedList);
+    syncLocalCategoryCounts(updatedList);
 
-    // Delete on server and sync
-    fetch(`/api/store/product/${id}`, { method: 'DELETE' }).catch(() => {});
+    // Delete on server and sync (authenticated admin)
+    fetch(`/api/store/product/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { ...getAdminAuthHeaders() },
+    }).catch(() => {});
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ products: updatedList }),
     }).catch(() => {});
 
@@ -993,15 +1470,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPubgAccounts(updatedPubg);
     setAllPubgAccounts(updatedAll);
 
-    // Save to server
+    // Save to server (authenticated admin)
     fetch('/api/store/pubg-account', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(newAccount),
     }).catch(() => {});
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ pubgAccounts: updatedPubg, allPubgAccounts: updatedAll }),
     }).catch(() => {});
 
@@ -1020,10 +1497,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAllPubgAccounts(updatedAll);
     setPubgAccounts(updatedPubg);
 
-    // Sync to server
+    // Sync to server (authenticated admin)
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ pubgAccounts: updatedPubg, allPubgAccounts: updatedAll }),
     }).catch(() => {});
 
@@ -1161,11 +1638,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Toggle Product Stock (In-Stock / Out-of-Stock)
+  // Toggle Product Stock (In-Stock / Out-of-Stock) - Column I (keeps product visible on storefront with "نفذت الكمية")
   const toggleProductStock = async (id: string, inStock: boolean) => {
     setProducts((prev) =>
       prev.map((prod) => (prod.id === id ? { ...prod, inStock } : prod))
     );
+
+    fetch(`/api/store/product/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ inStock }),
+    }).catch(() => {});
 
     const appsScriptConfig = AppsScriptService.getConfig();
     if (appsScriptConfig.webAppUrl) {
@@ -1173,6 +1656,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         await AppsScriptService.setProductStock(appsScriptConfig.webAppUrl, id, inStock);
       } catch (err) {
         console.error('Error toggling Product stock in Google Sheets:', err);
+      }
+    }
+  };
+
+  // Toggle Product Storefront Visibility (إظهار/إخفاء عن الزوار مع بقائه في لوحة الأدمن)
+  const toggleProductVisibility = async (id: string, isVisible: boolean) => {
+    setProducts((prev) =>
+      prev.map((prod) => (prod.id === id ? { ...prod, isVisible } : prod))
+    );
+
+    fetch(`/api/store/product/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ isVisible }),
+    }).catch(() => {});
+
+    const appsScriptConfig = AppsScriptService.getConfig();
+    if (appsScriptConfig.webAppUrl) {
+      try {
+        await AppsScriptService.setProductVisibility(appsScriptConfig.webAppUrl, id, isVisible);
+      } catch (err) {
+        console.error('Error toggling Product visibility in Google Sheets:', err);
       }
     }
   };
@@ -1191,10 +1696,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPubgSubmissions((prev) => prev.filter((s) => s.id !== id));
 
     // Delete on server
-    fetch(`/api/store/pubg-account/${id}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`/api/store/pubg-account/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { ...getAdminAuthHeaders() },
+    }).catch(() => {});
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ pubgAccounts: updatedPubg, allPubgAccounts: updatedAll }),
     }).catch(() => {});
 
@@ -1216,7 +1724,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Save on server
     fetch('/api/store/uc-package', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(newPkg),
     }).catch(() => {});
 
@@ -1233,7 +1741,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Sync to server
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ ucPackages: updatedList }),
     }).catch(() => {});
 
@@ -1248,10 +1756,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUcPackages(updatedList);
 
     // Delete on server
-    fetch(`/api/store/uc-package/${id}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`/api/store/uc-package/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { ...getAdminAuthHeaders() },
+    }).catch(() => {});
     fetch('/api/store/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify({ ucPackages: updatedList }),
     }).catch(() => {});
 
@@ -1273,7 +1784,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Save on local server
     fetch('/api/store/delivery-rate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(newRate),
     }).catch(() => {});
 
@@ -1303,9 +1814,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     // Update on local server
-    fetch(`/api/store/delivery-rate/${id}`, {
+    fetch(`/api/store/delivery-rate/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
       body: JSON.stringify(updated),
     }).catch(() => {});
 
@@ -1320,7 +1831,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setDeliveryRates((prev) => prev.filter((r) => r.id !== id));
 
     // Delete on local server
-    fetch(`/api/store/delivery-rate/${id}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`/api/store/delivery-rate/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { ...getAdminAuthHeaders() },
+    }).catch(() => {});
 
     // Delete in Google Sheets
     const appsScriptConfig = AppsScriptService.getConfig();
@@ -1332,6 +1846,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const resetDeliveryRates = async () => {
     setDeliveryRates(ALL_DELIVERY_RATES);
     localStorage.removeItem(STORAGE_KEYS.DELIVERY_RATES);
+
+    fetch('/api/store/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ deliveryRates: ALL_DELIVERY_RATES }),
+    }).catch(() => {});
 
     const appsScriptConfig = AppsScriptService.getConfig();
     if (appsScriptConfig.webAppUrl) {
@@ -1350,10 +1870,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSettings((prev) => {
       const merged = { ...prev, ...newSettings };
 
-      // Update on server
+      // Update on server (authenticated admin)
       fetch('/api/store/settings', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
         body: JSON.stringify(newSettings),
       }).catch(() => {});
 
@@ -1365,10 +1885,69 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const updateOrderStatus = (orderId: string, status: Order['status']) => {
+  // Homepage CMS Settings
+  const updateHomepageConfig = async (homepage: HomepageConfig) => {
+    setSettings((prev) => ({ ...prev, homepage }));
+
+    await fetch('/api/store/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ homepage }),
+    }).catch(() => {});
+
+    const appsScriptConfig = AppsScriptService.getConfig();
+    if (appsScriptConfig.webAppUrl) {
+      await AppsScriptService.saveHomepageSettings(appsScriptConfig.webAppUrl, homepage).catch(console.error);
+    }
+  };
+
+  // Fetch Unified Incoming Orders from Google Sheets + Local Server
+  const fetchOrdersFromSheets = async (): Promise<Order[]> => {
+    await fetchAdminStoreData();
+    const appsScriptConfig = AppsScriptService.getConfig();
+    if (!appsScriptConfig.webAppUrl) return orders;
+
+    const sheetOrders = await AppsScriptService.fetchOrders(appsScriptConfig.webAppUrl);
+    if (sheetOrders.length > 0) {
+      let mergedResult: Order[] = [];
+      setOrders((prev) => {
+        const byId = new Map<string, Order>();
+        for (const o of sheetOrders) {
+          if (o?.id) byId.set(o.id, o);
+        }
+        for (const o of prev) {
+          if (o?.id && !byId.has(o.id)) byId.set(o.id, o);
+        }
+        mergedResult = Array.from(byId.values());
+        return mergedResult;
+      });
+      if (getAdminToken() && mergedResult.length > 0) {
+        fetch('/api/store/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+          body: JSON.stringify({ orders: mergedResult }),
+        }).catch(() => {});
+      }
+      return mergedResult;
+    }
+    return orders;
+  };
+
+  const updateOrderStatus = async (orderId: string, status: Order['status']) => {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status } : o))
     );
+
+    await fetch(`/api/store/order/${encodeURIComponent(orderId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getAdminAuthHeaders() },
+      body: JSON.stringify({ status }),
+    }).catch(() => {});
+
+    const appsScriptConfig = AppsScriptService.getConfig();
+    if (appsScriptConfig.webAppUrl) {
+      await AppsScriptService.updateOrderStatus(appsScriptConfig.webAppUrl, orderId, status).catch(console.error);
+    }
   };
 
   const deleteOrder = (orderId: string) => {
@@ -1434,6 +2013,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         togglePubgSold,
         toggleUcPackageStock,
         toggleProductStock,
+        toggleProductVisibility,
         buyNowDirect,
         approvePubgSubmission,
         rejectPubgSubmission,
@@ -1455,6 +2035,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         resetDeliveryRates,
         syncDeliveryRatesToSheets,
         updateSettings,
+        updateHomepageConfig,
+        fetchOrdersFromSheets,
         updateOrderStatus,
         deleteOrder,
         resetToDefaults,
@@ -1462,11 +2044,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         dataLoadedMessage,
         dismissDataLoadedMessage,
         categories,
+        categoryItems,
+        similarCategoryGroups,
+        isCategoriesLoading,
+        categoriesError,
+        fetchCategoriesFromSheets,
+        syncCategoriesWithProductsFromSheets,
+        mergeCategoryItems,
+        addCategoryItem,
+        updateCategoryItem,
+        deleteCategoryItem,
+        toggleCategoryItemStatus,
+        reorderCategoryItems,
         addCategory,
         deleteCategory,
         saveCategoriesToSheets,
-        adminCredentials,
-        updateAdminCredentials,
+        adminAuthStatus,
+        isAdminAuthenticated,
+        adminUsername,
+        refreshAdminAuthStatus,
+        completeAdminLogin,
+        logoutAdmin,
+        changeAdminCredentials,
       }}
     >
       {children}

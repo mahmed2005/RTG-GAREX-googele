@@ -61,12 +61,13 @@ export const ProductDetailsPage: React.FC = () => {
     return deliveryRates.find((r) => r.id === selectedCityId) || null;
   }, [deliveryRates, selectedCityId]);
 
-  // Related products: strictly in-stock only, excluding current product
+  // Related products: strictly visible and in-stock only, excluding current product
   const relatedProducts = useMemo(() => {
     return products
       .filter(
         (p) =>
           p.id !== selectedProduct.id &&
+          p.isVisible !== false &&
           p.inStock !== false &&
           (p.category === selectedProduct.category || selectedProduct.category === 'الكل')
       )
@@ -170,6 +171,7 @@ export const ProductDetailsPage: React.FC = () => {
                 <img
                   src={selectedProduct.image}
                   alt={selectedProduct.name}
+                  referrerPolicy="no-referrer"
                   className="max-h-[380px] w-full object-contain cursor-zoom-in transition-transform duration-300 group-hover:scale-105"
                   onClick={() => setIsImageZoomed(true)}
                 />
@@ -426,6 +428,7 @@ export const ProductDetailsPage: React.FC = () => {
                       <img
                         src={prod.image}
                         alt={prod.name}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-contain p-1 group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
                       />

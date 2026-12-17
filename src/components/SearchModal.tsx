@@ -42,17 +42,18 @@ export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => 
 
   // Filtered results
   const results = useMemo(() => {
+    const visibleProducts = products.filter((p) => p.isVisible !== false);
     const q = query.trim().toLowerCase();
     if (!q) {
       return {
-        products: products.slice(0, 4),
+        products: visibleProducts.slice(0, 4),
         accounts: pubgAccounts.slice(0, 2),
         uc: ucPackages.slice(0, 3),
-        total: products.length + pubgAccounts.length + ucPackages.length,
+        total: visibleProducts.length + pubgAccounts.length + ucPackages.length,
       };
     }
 
-    const matchedProducts = products.filter(
+    const matchedProducts = visibleProducts.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
@@ -243,13 +244,18 @@ export const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose }) => 
                         </span>
                         <button
                           onClick={(e) => handleAddToCart(e, prod)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                          disabled={!prod.inStock}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                             addedId === prod.id
                               ? 'bg-emerald-600 text-white'
                               : 'bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white'
                           }`}
                         >
-                          {addedId === prod.id ? '✓ أضيف' : '+ للسلة'}
+                          {!prod.inStock
+                            ? 'نفذت الكمية'
+                            : addedId === prod.id
+                              ? '✓ أضيف'
+                              : '+ للسلة'}
                         </button>
                       </div>
                     </div>

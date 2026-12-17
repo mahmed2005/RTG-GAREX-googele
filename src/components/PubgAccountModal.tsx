@@ -7,6 +7,7 @@ export const PubgAccountModal: React.FC = () => {
   const { selectedAccountForBuy, setSelectedAccountForBuy, submitAccountOrder } = useStore();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!selectedAccountForBuy) return null;
 
@@ -24,12 +25,14 @@ export const PubgAccountModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim()) return;
+    if (!name.trim() || !phone.trim() || isSubmitting) return;
 
+    setIsSubmitting(true);
     submitAccountOrder(selectedAccountForBuy, {
       name: name.trim(),
       phone: phone.trim(),
     });
+    setTimeout(() => setIsSubmitting(false), 1200);
   };
 
   return (
@@ -140,10 +143,11 @@ export const PubgAccountModal: React.FC = () => {
           <button
             type="submit"
             id="submit-buy-account-btn"
-            className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white rounded-2xl font-bold text-sm shadow-xl shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isSubmitting}
+            className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-2xl font-bold text-sm shadow-xl shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <MessageCircle className="w-5 h-5 fill-white" />
-            <span>متابعة الشراء عبر واتساب</span>
+            <span>{isSubmitting ? 'جاري التحويل...' : 'متابعة الشراء عبر واتساب'}</span>
           </button>
         </form>
       </div>
