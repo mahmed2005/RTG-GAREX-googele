@@ -64,12 +64,12 @@ const AppContent: React.FC = () => {
     if (currentPage === 'admin') {
       refreshAdminAuthStatus();
       const token = getAdminToken();
-      if (token) {
+      if (token && !token.startsWith('gas_session_')) {
         fetch('/api/admin/auth/verify', {
           headers: { Authorization: `Bearer ${token}` },
         })
           .then((res) => {
-            if (!res.ok) {
+            if (res.status === 401) {
               logoutAdmin();
             }
           })

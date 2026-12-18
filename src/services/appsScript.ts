@@ -38,29 +38,11 @@ function doGet(e) {
     var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'get_all';
     var callback = (e && e.parameter && e.parameter.callback) ? e.parameter.callback : null;
     var reqSecret = (e && e.parameter && e.parameter.secret) ? String(e.parameter.secret) : '';
-    var reqAdminToken = (e && e.parameter && e.parameter.adminToken) ? String(e.parameter.adminToken) : '';
     var configuredSecret = '';
     try {
       configuredSecret = PropertiesService.getScriptProperties().getProperty('RTG_APPS_SCRIPT_SECRET') || '';
     } catch (secErr) {}
-    var tokenCheck = reqAdminToken ? rtgVerifyGasAdminToken(reqAdminToken) : { valid: false };
-    var hasValidSecret = !configuredSecret || (reqSecret && reqSecret === configuredSecret) || tokenCheck.valid;
-
-    if (action === 'admin_auth_status') {
-      var authSt = rtgReadAdminAuthState(ss);
-      var statusPayload = {
-        status: 'success',
-        configured: authSt.configured,
-        usernameHint: authSt.usernameHint
-      };
-      var statusStr = JSON.stringify(statusPayload);
-      if (callback) {
-        return ContentService.createTextOutput(callback + '(' + statusStr + ')')
-          .setMimeType(ContentService.MimeType.JAVASCRIPT);
-      }
-      return ContentService.createTextOutput(statusStr)
-        .setMimeType(ContentService.MimeType.JSON);
-    }
+    var hasValidSecret = !configuredSecret || (reqSecret && reqSecret === configuredSecret);
 
     if (action === 'get_all' || action === 'ping') {
       var includeOrders = (e && e.parameter && (e.parameter.includeOrders === '1' || e.parameter.includeOrders === 'true')) && hasValidSecret;
@@ -82,16 +64,11 @@ function doGet(e) {
         return createJsonResponse({ status: 'error', message: 'غير مصرح: رمز حماية السكريبت مطلوب لعرض الطلبات' });
       }
       var unifiedOrders = getAllUnifiedOrders(ss);
-      var ordPayload = {
+      return createJsonResponse({
         status: 'success',
         orders: unifiedOrders,
         count: unifiedOrders.length
-      };
-      if (callback) {
-        return ContentService.createTextOutput(callback + '(' + JSON.stringify(ordPayload) + ')')
-          .setMimeType(ContentService.MimeType.JAVASCRIPT);
-      }
-      return createJsonResponse(ordPayload);
+      });
     }
 
     if (action === 'get_categories') {
@@ -163,82 +140,25 @@ function doPost(e) {
       } catch (cacheReadErr) {}
     }
 
-    // التحقق من الصلاحية للعمليات الإدارية (عبر رمز الخادم أو توكن الأدمن الموقّع من Apps Script)
-    var isPublicCustomerAction = (action === 'submit_order' || action === 'submit_pubg_sell' || action === 'submit_pubg_account');
-    var isAuthHandshakeAction = (action === 'admin_auth_status' || action === 'claim_admin_credentials' || action === 'verify_admin_login');
+    // التحقق من رمز الحماية للعمليات الإدارية (مع السماح بإجراءات الزوار والتحقق من دخول الأدمن)
+    var isPublicCustomerAction = (
+      action === 'submit_order' ||
+      action === 'submit_pubg_sell' ||
+      action === 'submit_pubg_account' ||
+      action === 'verify_admin_login'
+    );
+    var hasValidSecretHeader = false;
     var expectedSecret = '';
     try {
       expectedSecret = PropertiesService.getScriptProperties().getProperty('RTG_APPS_SCRIPT_SECRET') || '';
     } catch (secPropErr) {}
-    var hasValidServerSecret = !expectedSecret || String(payload.scriptSecret || '') === expectedSecret;
-    var hasValidGasToken = Boolean(payload.adminToken && rtgVerifyGasAdminToken(payload.adminToken).valid);
-
-    if (!isPublicCustomerAction && !isAuthHandshakeAction) {
-      if (expectedSecret && !hasValidServerSecret && !hasValidGasToken) {
+    if (expectedSecret && String(payload.scriptSecret || '') === expectedSecret) {
+      hasValidSecretHeader = true;
+    }
+    if (!isPublicCustomerAction) {
+      if (expectedSecret && !hasValidSecretHeader) {
         return createJsonResponse({ status: 'error', message: 'غير مصرح: رمز حماية Google Apps Script غير صحيح' });
       }
-    }
-
-    if (action === 'admin_auth_status') {
-      var stPost = rtgReadAdminAuthState(ss);
-      return createJsonResponse({
-        status: 'success',
-        configured: stPost.configured,
-        usernameHint: stPost.usernameHint
-      });
-    }
-
-    if (action === 'claim_admin_credentials') {
-      var stClaim = rtgReadAdminAuthState(ss);
-      if (stClaim.configured) {
-        return createJsonResponse({ status: 'error', message: 'تم إعداد حساب الأدمن مسبقاً. استخدم نموذج تسجيل الدخول.' });
-      }
-      var claimUser = String(payload.username || (payload.data && payload.data.username) || 'admin').trim();
-      var claimPass = String(payload.password || (payload.data && payload.data.password) || '');
-      if (claimUser.length < 2 || claimPass.length < 6) {
-        return createJsonResponse({ status: 'error', message: 'اسم المستخدم يجب أن يكون حرفين على الأقل وكلمة المرور 6 أحرف على الأقل.' });
-      }
-      rtgSaveHashedAdminCredentials(ss, claimUser, claimPass);
-      var claimTok = rtgIssueGasAdminToken(claimUser);
-      return createJsonResponse({
-        status: 'success',
-        configured: true,
-        username: claimUser,
-        token: claimTok,
-        message: 'تم تفعيل وحفظ بيانات دخول الأدمن المشفرة في Google Sheets بنجاح!'
-      });
-    }
-
-    if (action === 'verify_admin_login') {
-      var stLogin = rtgReadAdminAuthState(ss);
-      if (!stLogin.configured) {
-        return createJsonResponse({
-          status: 'error',
-          needsSetup: true,
-          message: 'لم يتم تعيين كلمة مرور الأدمن بعد، يرجى إعدادها أولاً.'
-        });
-      }
-      var loginUser = String(payload.username || '').trim();
-      var loginPass = String(payload.password || '');
-      if (!loginUser || !loginPass) {
-        return createJsonResponse({ status: 'error', message: 'يرجى إدخال اسم المستخدم وكلمة المرور.' });
-      }
-      var userMatches = (loginUser.toLowerCase() === String(stLogin.usernameHint || 'admin').trim().toLowerCase());
-      var passMatches = rtgVerifyPasswordAgainstState(ss, loginPass, stLogin);
-      if (!userMatches || !passMatches) {
-        return createJsonResponse({ status: 'error', message: 'اسم المستخدم أو كلمة المرور غير صحيحة!' });
-      }
-      // ترقية كلمات المرور النصية القديمة تلقائياً إلى SHA-256 مملّح داخل ScriptProperties
-      if (!stLogin.hasPropsHash && stLogin.hasLegacyPass) {
-        rtgSaveHashedAdminCredentials(ss, stLogin.usernameHint, loginPass);
-      }
-      var loginTok = rtgIssueGasAdminToken(stLogin.usernameHint);
-      return createJsonResponse({
-        status: 'success',
-        configured: true,
-        username: stLogin.usernameHint,
-        token: loginTok
-      });
     }
 
     function finishPost(resObj) {
@@ -953,53 +873,21 @@ function doPost(e) {
       }
     }
 
-    // 13. حفظ وتحديث بيانات دخول الأدمن المشفرة في Google Sheets (يدعم الموقع الثابت والخادم معاً)
+    // 13. التحقق من بيانات تسجيل دخول الأدمن عبر ورقة "أمان الأدمن"
+    if (action === 'verify_admin_login') {
+      var loginData = payload.data || payload;
+      var loginRes = verifyAdminSecurityRecord(
+        ss,
+        loginData.username || payload.username,
+        loginData.password || payload.password
+      );
+      return createJsonResponse(loginRes);
+    }
+
+    // 13.5 حفظ وتحديث اسم المستخدم وكلمة المرور في ورقة "أمان الأدمن" بـ Google Sheets
     if (action === 'save_admin_credentials' || action === 'update_admin_credentials') {
-      var admUser = String(payload.username || (payload.data && payload.data.username) || '').trim();
-      var currentPassInput = String(payload.currentPassword || '');
-      var newPassInput = String(payload.newPassword || '');
-      if (!admUser) {
-        return createJsonResponse({ status: 'error', message: 'اسم المستخدم مطلوب' });
-      }
-
-      var curAuthState = rtgReadAdminAuthState(ss);
-      var trustedFromServer = expectedSecret && (String(payload.scriptSecret || '') === expectedSecret);
-
-      if (curAuthState.configured && !trustedFromServer) {
-        if (!currentPassInput || !rtgVerifyPasswordAgainstState(ss, currentPassInput, curAuthState)) {
-          return createJsonResponse({ status: 'error', message: 'كلمة المرور الحالية غير صحيحة!' });
-        }
-      }
-
-      if (newPassInput) {
-        if (newPassInput.length < 6) {
-          return createJsonResponse({ status: 'error', message: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.' });
-        }
-        rtgSaveHashedAdminCredentials(ss, admUser, newPassInput);
-      } else {
-        var setSheetAOnly = findSheet(ss, ['Store Setting', 'Store Settings', 'إعدادات المتجر', 'اعدادات المتجر', 'Settings']) || ss.getSheetByName('إعدادات المتجر');
-        if (!setSheetAOnly) {
-          setSheetAOnly = ss.insertSheet('إعدادات المتجر');
-          setSheetAOnly.appendRow(['اسم الإعداد', 'القيمة']);
-        }
-        upsertStoreSettingsKeys(setSheetAOnly, {
-          adminUsername: admUser,
-          adminPassword: 'محمية ومشفرة ✓'
-        });
-        try {
-          PropertiesService.getScriptProperties().setProperty('RTG_ADMIN_USERNAME', admUser);
-        } catch (uPropErr) {}
-      }
-
-      SpreadsheetApp.flush();
-      var freshTok = rtgIssueGasAdminToken(admUser);
-      return createJsonResponse({
-        status: 'success',
-        message: 'تم تحديث وحفظ بيانات دخول الأدمن المشفرة في Google Sheets بنجاح!',
-        username: admUser,
-        token: freshTok,
-        configured: true
-      });
+      var adminUpdateRes = updateAdminSecurityRecord(ss, payload, hasValidSecretHeader);
+      return finishPost(adminUpdateRes);
     }
 
     // 14. حفظ وتعديل تصنيفات وأقسام المنتجات في Google Sheets
@@ -1033,17 +921,7 @@ function doPost(e) {
       // وأيضاً حفظها في ورقة إعدادات المتجر كنسخة احتياطية
       var setSheetC = findSheet(ss, ['Store Setting', 'Store Settings', 'إعدادات المتجر', 'اعدادات المتجر', 'Settings']);
       if (setSheetC) {
-        var scData = setSheetC.getDataRange().getValues();
-        var cRow = -1;
-        for (var sci = 1; sci < scData.length; sci++) {
-          if (String(scData[sci][0] || '').trim() === 'categories') {
-            cRow = sci + 1;
-            break;
-          }
-        }
-        var cJson = JSON.stringify(catList);
-        if (cRow > 0) setSheetC.getRange(cRow, 2).setValue(cJson);
-        else setSheetC.appendRow(['categories', cJson]);
+        upsertStoreSettingsKeys(setSheetC, { categories: JSON.stringify(catList) });
       }
 
       return createJsonResponse({ 
@@ -1636,7 +1514,7 @@ function getAllStoreData(ss, includeOrders) {
     }
   }
 
-  // 6. تصنيفات المنتجات (Categories) من ورقة "أقسام وتصنيفات المنتجات" مع التوافق الخلفي
+  // 6. تصنيفات المنتجات (Categories) من ورقة "أقسام وتصنيفات المنتجات" كمرجع وحيد دون أي قوائم افتراضية قديمة
   var categoryItems = getAllCategories(ss);
   var similarCategoryGroups = detectSimilarCategories(categoryItems);
   var categories = ['الكل'];
@@ -1645,33 +1523,6 @@ function getAllStoreData(ss, includeOrders) {
       if (categoryItems[ciIdx].status === 'نشط' && categoryItems[ciIdx].name && categories.indexOf(categoryItems[ciIdx].name) === -1) {
         categories.push(categoryItems[ciIdx].name);
       }
-    }
-  } else {
-    var defaultCategories = ['الكل', 'كاميرات المراقبة', 'سماعات', 'مبردات', 'كروت شاشة', 'مايكروفونات', 'كيبوردات', 'ماوسات', 'إكسسوارات'];
-    categories = defaultCategories.slice();
-    var catSheetRead = findSheet(ss, ['تصنيفات المنتجات', 'التصنيفات', 'أقسام المنتجات', 'Categories', 'تصنيفات']);
-    if (catSheetRead) {
-      var cRowsRead = catSheetRead.getDataRange().getValues();
-      if (cRowsRead.length > 1) {
-        var sheetCats = [];
-        for (var cri = 1; cri < cRowsRead.length; cri++) {
-          var cn = String(cRowsRead[cri][1] || cRowsRead[cri][0] || '').trim();
-          if (cn && sheetCats.indexOf(cn) === -1) {
-            sheetCats.push(cn);
-          }
-        }
-        if (sheetCats.length > 0) {
-          if (sheetCats.indexOf('الكل') === -1) sheetCats.unshift('الكل');
-          categories = sheetCats;
-        }
-      }
-    } else if (settings.categories) {
-      try {
-        var parsedCats = JSON.parse(settings.categories);
-        if (Array.isArray(parsedCats) && parsedCats.length > 0) {
-          categories = parsedCats;
-        }
-      } catch(e) {}
     }
   }
 
@@ -1958,8 +1809,181 @@ function setupSheetsIfMissing(ss) {
     }
   });
 
-  // إنشاء وتجهيز ورقة "أقسام وتصنيفات المنتجات" الرسمية عند عدم وجودها
+  // إنشاء وتجهيز ورقة "أقسام وتصنيفات المنتجات" وورقة "أمان الأدمن" عند عدم وجودهما
   ensureCategoriesSheet(ss);
+  ensureAdminSecuritySheet(ss);
+}
+
+// =========================================================================
+// دوال إدارة ورقة "أمان الأدمن" المستقلة (إنشاء / تحقق دخول / تحديث بالاتجاهين)
+// =========================================================================
+
+var ADMIN_SECURITY_SHEET_NAME = 'أمان الأدمن';
+var ADMIN_SECURITY_HEADERS = ['المعرف (ID)', 'اسم المستخدم (Username)', 'كلمة المرور (Password)', 'الحالة (Status)', 'آخر تحديث (Updated At)', 'ملاحظات (Notes)'];
+
+function ensureAdminSecuritySheet(ss) {
+  var secSheet = ss.getSheetByName(ADMIN_SECURITY_SHEET_NAME) || findSheet(ss, ['أمان الأدمن', 'امان الادمن', 'الأمان', 'Admin Security', 'Admin Auth']);
+  if (!secSheet) {
+    secSheet = ss.insertSheet(ADMIN_SECURITY_SHEET_NAME);
+  } else if (secSheet.getName() !== ADMIN_SECURITY_SHEET_NAME && !ss.getSheetByName(ADMIN_SECURITY_SHEET_NAME)) {
+    secSheet.setName(ADMIN_SECURITY_SHEET_NAME);
+  }
+
+  try {
+    secSheet.setRightToLeft(true);
+  } catch (rtlErr) {}
+
+  if (secSheet.getLastRow() === 0) {
+    secSheet.getRange(1, 1, 1, ADMIN_SECURITY_HEADERS.length).setValues([ADMIN_SECURITY_HEADERS]);
+    secSheet.getRange(1, 1, 1, ADMIN_SECURITY_HEADERS.length)
+      .setFontWeight('bold')
+      .setBackground('#1e293b')
+      .setFontColor('#ffffff');
+    try { secSheet.setFrozenRows(1); } catch (frErr) {}
+  } else {
+    for (var hc = secSheet.getLastColumn() + 1; hc <= ADMIN_SECURITY_HEADERS.length; hc++) {
+      var cell = secSheet.getRange(1, hc);
+      cell.setValue(ADMIN_SECURITY_HEADERS[hc - 1]);
+      cell.setFontWeight('bold').setBackground('#1e293b').setFontColor('#ffffff');
+    }
+  }
+
+  // التحقق من وجود سجل أدمن واحد على الأقل، وإلا زرع الحساب المبدئي admin / mahmed2005
+  var hasAdminRow = false;
+  if (secSheet.getLastRow() > 1) {
+    var existingRows = secSheet.getDataRange().getValues();
+    for (var r = 1; r < existingRows.length; r++) {
+      if (String(existingRows[r][1] || '').trim() && String(existingRows[r][2] || '') !== '') {
+        hasAdminRow = true;
+        break;
+      }
+    }
+  }
+
+  if (!hasAdminRow) {
+    var nowStr = formatCategoryTimestamp(new Date());
+    secSheet.getRange(2, 1, 1, ADMIN_SECURITY_HEADERS.length).setValues([[
+      'adm-1',
+      'admin',
+      'mahmed2005',
+      'نشط',
+      nowStr,
+      'بيانات الدخول المبدئية (قابلة للتعديل من صفحة أمان الأدمن بالموقع أو من هنا مباشرة)'
+    ]]);
+  }
+
+  return secSheet;
+}
+
+function getActiveAdminSecurityRow(secSheet) {
+  var rows = secSheet.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    var u = String(rows[i][1] || '').trim();
+    var p = String(rows[i][2] || '');
+    var st = String(rows[i][3] || 'نشط').trim();
+    if (!u || !p) continue;
+    if (st === 'غير نشط' || st === 'معطل' || st.toLowerCase() === 'inactive') continue;
+    return {
+      rowIndex: i + 1,
+      id: String(rows[i][0] || 'adm-1').trim() || 'adm-1',
+      username: u,
+      password: p,
+      status: st
+    };
+  }
+  return null;
+}
+
+function verifyAdminSecurityRecord(ss, username, password) {
+  var secSheet = ensureAdminSecuritySheet(ss);
+  var inputUser = String(username || '').trim();
+  var inputPass = String(password || '');
+  if (!inputUser || !inputPass) {
+    return { status: 'error', verified: false, message: 'يرجى إدخال اسم المستخدم وكلمة المرور.' };
+  }
+
+  var rows = secSheet.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    var rUser = String(rows[i][1] || '').trim();
+    var rPass = String(rows[i][2] || '');
+    var rStatus = String(rows[i][3] || 'نشط').trim();
+    if (!rUser || !rPass) continue;
+    if (rStatus === 'غير نشط' || rStatus === 'معطل' || rStatus.toLowerCase() === 'inactive') continue;
+    if (rUser.toLowerCase() === inputUser.toLowerCase() && rPass === inputPass) {
+      return {
+        status: 'success',
+        verified: true,
+        username: rUser,
+        message: 'تم التحقق من بيانات أمان الأدمن بنجاح'
+      };
+    }
+  }
+
+  return { status: 'error', verified: false, message: 'اسم المستخدم أو كلمة المرور غير صحيحة!' };
+}
+
+function updateAdminSecurityRecord(ss, payload, hasValidSecretHeader) {
+  var secSheet = ensureAdminSecuritySheet(ss);
+  var dataObj = payload.data || payload;
+  var newUser = String(dataObj.newUsername || dataObj.username || payload.newUsername || payload.username || '').trim();
+  var newPass = String(dataObj.newPassword || dataObj.password || payload.newPassword || payload.password || '');
+  var currentPass = String(dataObj.currentPassword || payload.currentPassword || '');
+
+  if (newUser.length < 3) {
+    return { status: 'error', message: 'اسم المستخدم الجديد يجب أن يكون 3 أحرف على الأقل' };
+  }
+  if (newPass.length < 6) {
+    return { status: 'error', message: 'كلمة المرور الجديدة يجب أن تكون 6 أحرف أو أرقام على الأقل' };
+  }
+
+  var activeRow = getActiveAdminSecurityRow(secSheet);
+  if (activeRow && activeRow.password) {
+    var canBypassCurrentCheck = Boolean(hasValidSecretHeader && payload.trustedServerSync === true);
+    if (!canBypassCurrentCheck && currentPass !== activeRow.password) {
+      return { status: 'error', message: 'كلمة المرور الحالية في ورقة أمان الأدمن غير مطابقة!' };
+    }
+  }
+
+  var targetRowIdx = activeRow ? activeRow.rowIndex : 2;
+  var targetId = activeRow ? activeRow.id : 'adm-1';
+  var nowStr = formatCategoryTimestamp(new Date());
+
+  secSheet.getRange(targetRowIdx, 1, 1, ADMIN_SECURITY_HEADERS.length).setValues([[
+    targetId,
+    newUser,
+    newPass,
+    'نشط',
+    nowStr,
+    'تم التحديث من صفحة أمان الأدمن بالموقع'
+  ]]);
+
+  var setSheetA = findSheet(ss, ['Store Setting', 'Store Settings', 'إعدادات المتجر', 'اعدادات المتجر', 'Settings']) || ss.getSheetByName('إعدادات المتجر');
+  if (setSheetA) {
+    upsertStoreSettingsKeys(setSheetA, {
+      adminUsername: newUser
+    });
+  }
+
+  return {
+    status: 'success',
+    username: newUser,
+    updatedAt: nowStr,
+    message: 'تم حفظ بيانات أمان الأدمن في ورقة "أمان الأدمن" بـ Google Sheets بنجاح!'
+  };
+}
+
+function syncCategoriesSettingsBackup(ss, categoriesList) {
+  try {
+    var setSheetC = findSheet(ss, ['Store Setting', 'Store Settings', 'إعدادات المتجر', 'اعدادات المتجر', 'Settings']);
+    if (!setSheetC) return;
+    var activeNames = ['الكل'];
+    for (var i = 0; i < categoriesList.length; i++) {
+      if (categoriesList[i].status === 'نشط' && categoriesList[i].name && activeNames.indexOf(categoriesList[i].name) === -1) {
+        activeNames.push(categoriesList[i].name);
+      }
+    }
+    upsertStoreSettingsKeys(setSheetC, { categories: JSON.stringify(activeNames) });
+  } catch (e) {}
 }
 
 // =========================================================================
@@ -2115,7 +2139,7 @@ function extractProductCategoriesAndCounts(ss) {
   };
 }
 
-// 2. دالة تهيئة التصنيفات الافتراضية عند أول إنشاء فقط (مع الحفاظ على تصنيفات المنتجات الحالية)
+// 2. دالة تهيئة التصنيفات عند أول إنشاء فقط اعتماداً على التصنيفات الفعلية للمنتجات دون أي تصنيفات وهمية ثابتة
 function initializeDefaultCategoriesIfEmpty(ss, catSheet) {
   if (!catSheet) catSheet = findExactCategoriesSheet(ss);
   if (!catSheet) return;
@@ -2128,21 +2152,8 @@ function initializeDefaultCategoriesIfEmpty(ss, catSheet) {
   ensureCategoriesHeaders(catSheet);
 
   var prodStats = extractProductCategoriesAndCounts(ss);
-  var initialList = [
-    { name: 'كاميرات المراقبة', slug: 'surveillance-cameras' },
-    { name: 'سماعات', slug: 'headsets' },
-    { name: 'مبردات', slug: 'coolers' },
-    { name: 'كروت شاشة', slug: 'graphics-cards' },
-    { name: 'مايكروفونات', slug: 'microphones' },
-    { name: 'كيبوردات', slug: 'keyboards' },
-    { name: 'ماوسات', slug: 'mice' },
-    { name: 'إكسسوارات', slug: 'accessories' }
-  ];
-
+  var initialList = [];
   var seenNames = {};
-  for (var i = 0; i < initialList.length; i++) {
-    seenNames[normalizeCategoryText(initialList[i].name)] = true;
-  }
 
   for (var p = 0; p < prodStats.uniqueCategories.length; p++) {
     var uCat = prodStats.uniqueCategories[p];
@@ -2748,7 +2759,11 @@ function deleteCategoryRecord(ss, id) {
   }
 
   catSheet.deleteRow(foundRow);
+  try {
+    PropertiesService.getDocumentProperties().setProperty('rtg_categories_sheet_initialized', 'true');
+  } catch (propErr) {}
   var updatedAfterDel = getAllCategories(ss);
+  syncCategoriesSettingsBackup(ss, updatedAfterDel);
 
   return {
     status: 'success',
@@ -2860,199 +2875,9 @@ function onOpen(e) {
       .addItem('🛠️ فتح نافذة الزر السريع لتنظيم الصفحات', 'showRtgOrganizerModal')
       .addItem('✨ تنظيم ومواءمة الصفحات الآن (ضغطة واحدة)', 'rtgQuickOrganizeFromMenu')
       .addSeparator()
-      .addItem('🔑 تهيئة / إعادة ضبط كلمة مرور الأدمن', 'rtgResetAdminPasswordFromMenu')
       .addItem('📊 مزامنة تصنيفات المنتجات الآن', 'rtgSyncCategoriesFromMenu')
       .addToUi();
   } catch (err) {}
-}
-
-// =========================================================================
-// دوال المصادقة والتشفير الآمن للأدمن داخل Google Apps Script
-// =========================================================================
-
-function rtgBytesToHex(bytes) {
-  var out = [];
-  for (var i = 0; i < bytes.length; i++) {
-    var b = bytes[i];
-    if (b < 0) b += 256;
-    var h = b.toString(16);
-    out.push(h.length === 1 ? '0' + h : h);
-  }
-  return out.join('');
-}
-
-function rtgSafeEq(a, b) {
-  var sa = String(a || '');
-  var sb = String(b || '');
-  if (sa.length !== sb.length || sa.length === 0) return false;
-  var diff = 0;
-  for (var i = 0; i < sa.length; i++) {
-    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-function rtgHashPasswordGas(password, salt) {
-  var bytes = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
-    String(salt || '') + ':' + String(password || ''),
-    Utilities.Charset.UTF_8
-  );
-  return rtgBytesToHex(bytes);
-}
-
-function rtgGetOrCreateGasTokenSecret() {
-  var props = PropertiesService.getScriptProperties();
-  var sec = '';
-  try {
-    sec = props.getProperty('RTG_GAS_TOKEN_SECRET') || '';
-  } catch (e) {}
-  if (!sec) {
-    sec = Utilities.getUuid() + '-' + new Date().getTime();
-    try {
-      props.setProperty('RTG_GAS_TOKEN_SECRET', sec);
-    } catch (e2) {}
-  }
-  return sec;
-}
-
-function rtgIssueGasAdminToken(username) {
-  var sec = rtgGetOrCreateGasTokenSecret();
-  var payloadObj = {
-    u: String(username || 'admin'),
-    exp: new Date().getTime() + 12 * 60 * 60 * 1000
-  };
-  var payloadB64 = Utilities.base64EncodeWebSafe(JSON.stringify(payloadObj));
-  var sig = rtgHashPasswordGas(payloadB64, sec);
-  return 'gas.' + payloadB64 + '.' + sig;
-}
-
-function rtgVerifyGasAdminToken(token) {
-  try {
-    var t = String(token || '').trim();
-    if (t.indexOf('gas.') !== 0) return { valid: false };
-    var parts = t.split('.');
-    if (parts.length !== 3) return { valid: false };
-    var payloadB64 = parts[1];
-    var sig = parts[2];
-    var sec = rtgGetOrCreateGasTokenSecret();
-    var expectedSig = rtgHashPasswordGas(payloadB64, sec);
-    if (!rtgSafeEq(sig, expectedSig)) return { valid: false };
-    var decodedBytes = Utilities.base64DecodeWebSafe(payloadB64);
-    var jsonStr = Utilities.newBlob(decodedBytes).getDataAsString('UTF-8');
-    var parsed = JSON.parse(jsonStr);
-    if (!parsed || !parsed.exp || new Date().getTime() > Number(parsed.exp)) {
-      return { valid: false };
-    }
-    return { valid: true, username: String(parsed.u || 'admin') };
-  } catch (err) {
-    return { valid: false };
-  }
-}
-
-function rtgIsPlaceholderPassword(val) {
-  var s = String(val || '').trim();
-  return !s || s === '[SECURED_ON_SERVER]' || s === '[SHA256_SECURED]' || s === 'محمية ومشفرة ✓' || s === '[ENCRYPTED]';
-}
-
-function rtgReadAdminAuthState(ss) {
-  var props = PropertiesService.getScriptProperties();
-  var propsUser = '';
-  var propsSalt = '';
-  var propsHash = '';
-  try {
-    propsUser = props.getProperty('RTG_ADMIN_USERNAME') || '';
-    propsSalt = props.getProperty('RTG_ADMIN_SALT') || '';
-    propsHash = props.getProperty('RTG_ADMIN_HASH') || '';
-  } catch (e) {}
-
-  var sheetUser = '';
-  var legacyPass = '';
-  var setSheet = findSheet(ss, ['إعدادات المتجر', 'اعدادات المتجر', 'Store Setting', 'Store Settings', 'Settings']);
-  if (setSheet && setSheet.getLastRow() > 1) {
-    var sRows = setSheet.getDataRange().getValues();
-    for (var i = 1; i < sRows.length; i++) {
-      var k = String(sRows[i][0] || '').trim();
-      var v = String(sRows[i][1] || '').trim();
-      if (k === 'adminUsername' && v) sheetUser = v;
-      if (k === 'adminPassword' && !rtgIsPlaceholderPassword(v)) legacyPass = v;
-    }
-  }
-
-  var hasPropsHash = Boolean(propsSalt && propsHash);
-  var hasLegacyPass = Boolean(legacyPass);
-  return {
-    configured: hasPropsHash || hasLegacyPass,
-    usernameHint: propsUser || sheetUser || 'admin',
-    hasPropsHash: hasPropsHash,
-    salt: propsSalt,
-    hash: propsHash,
-    hasLegacyPass: hasLegacyPass,
-    legacyPass: legacyPass
-  };
-}
-
-function rtgVerifyPasswordAgainstState(ss, inputPassword, state) {
-  var st = state || rtgReadAdminAuthState(ss);
-  if (st.hasPropsHash) {
-    return rtgSafeEq(rtgHashPasswordGas(inputPassword, st.salt), st.hash);
-  }
-  if (st.hasLegacyPass) {
-    return String(inputPassword || '') === String(st.legacyPass || '');
-  }
-  return false;
-}
-
-function rtgSaveHashedAdminCredentials(ss, username, rawPassword) {
-  var cleanUser = String(username || 'admin').trim() || 'admin';
-  var salt = Utilities.getUuid();
-  var hash = rtgHashPasswordGas(rawPassword, salt);
-  var props = PropertiesService.getScriptProperties();
-  props.setProperty('RTG_ADMIN_USERNAME', cleanUser);
-  props.setProperty('RTG_ADMIN_SALT', salt);
-  props.setProperty('RTG_ADMIN_HASH', hash);
-
-  var setSheet = findSheet(ss, ['إعدادات المتجر', 'اعدادات المتجر', 'Store Setting', 'Store Settings', 'Settings']) || ss.getSheetByName('إعدادات المتجر');
-  if (!setSheet) {
-    setSheet = ss.insertSheet('إعدادات المتجر');
-    setSheet.appendRow(['اسم الإعداد', 'القيمة']);
-  }
-  upsertStoreSettingsKeys(setSheet, {
-    adminUsername: cleanUser,
-    adminPassword: 'محمية ومشفرة ✓'
-  });
-}
-
-function rtgResetAdminPasswordFromMenu() {
-  var ui = SpreadsheetApp.getUi();
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var userResp = ui.prompt(
-    'تهيئة بيانات دخول الأدمن',
-    'أدخل اسم المستخدم المطلوب (اتركه فارغاً لاستخدام admin):',
-    ui.ButtonSet.OK_CANCEL
-  );
-  if (userResp.getSelectedButton() !== ui.Button.OK) return;
-  var newUser = String(userResp.getResponseText() || '').trim() || 'admin';
-
-  var passResp = ui.prompt(
-    'تعيين كلمة المرور الجديدة',
-    'أدخل كلمة المرور الجديدة (6 أحرف/أرقام على الأقل):',
-    ui.ButtonSet.OK_CANCEL
-  );
-  if (passResp.getSelectedButton() !== ui.Button.OK) return;
-  var newPass = String(passResp.getResponseText() || '');
-  if (newPass.length < 6) {
-    ui.alert('خطأ', 'كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.', ui.ButtonSet.OK);
-    return;
-  }
-
-  rtgSaveHashedAdminCredentials(ss, newUser, newPass);
-  SpreadsheetApp.flush();
-  ui.alert(
-    'تم الحفظ بنجاح',
-    'تم تشفير وحفظ اسم المستخدم (' + newUser + ') وكلمة المرور الجديدة بنجاح. يمكنك الآن تسجيل الدخول بها في الموقع المباشر.',
-    ui.ButtonSet.OK
-  );
 }
 
 function showRtgOrganizerModal() {
@@ -3091,7 +2916,7 @@ function showRtgOrganizerModal() {
     '      <li>دمج الطلبات والإعدادات والتصنيفات من الأوراق المكررة أولاً دون فقدان بيانات.</li>' +
     '      <li>إضافة الأعمدة الناقصة (الظهور بالموقع والمبيعات) مع بقاء عمود المخزون (I) كما هو.</li>' +
     '      <li>حذف الأوراق المكررة والفارغة فقط (مثل Sheet1 أو ورقة1 والنسخ المدمجة).</li>' +
-    '      <li>توحيد العناوين الداكنة وتجميد الصف الأول وترتيب التبويبات الـ 8 الرسمية وحفظها.</li>' +
+    '      <li>توحيد العناوين الداكنة وتجميد الصف الأول وترتيب التبويبات الـ 9 الرسمية (شاملة أمان الأدمن) وحفظها.</li>' +
     '    </ul>' +
     '    <button id="runBtn" class="btn-main" onclick="runOrganizer()">⚡ تنظيم ومواءمة الصفحات وحذف الزائد الآن</button>' +
     '    <div id="reportBox" class="report"></div>' +
@@ -3119,7 +2944,7 @@ function showRtgOrganizerModal() {
     '          box.innerHTML =' +
     '            "<strong>تمت مواءمة الملف وحفظه بالكامل!</strong>" +' +
     '            "<div class=\\'stat-grid\\'>" +' +
-    '              "<div class=\\'stat-box\\'>أوراق رسمية جاهزة: <strong>" + (res.officialCount || 8) + "</strong></div>" +' +
+    '              "<div class=\\'stat-box\\'>أوراق رسمية جاهزة: <strong>" + (res.officialCount || 9) + "</strong></div>" +' +
     '              "<div class=\\'stat-box\\'>صفوف مدمجة: <strong>" + (res.mergedRows || 0) + "</strong></div>" +' +
     '              "<div class=\\'stat-box\\'>أعمدة مضافة: <strong>" + (res.upgradedColumns || 0) + "</strong></div>" +' +
     '              "<div class=\\'stat-box\\'>أوراق محذوفة: <strong>" + (res.deletedSheets ? res.deletedSheets.length : 0) + "</strong></div>" +' +
@@ -3148,7 +2973,7 @@ function rtgQuickOrganizeFromMenu() {
   var ui = SpreadsheetApp.getUi();
   var confirm = ui.alert(
     'تنظيم ومواءمة الصفحات مع لوحة الأدمن',
-    'سيتم الآن دمج أي بيانات في الأوراق المكررة، إضافة الأعمدة الناقصة دون مسح بياناتك، حذف الأوراق المكررة والفارغة فقط، وترتيب التبويبات الـ 8 الرسمية وحفظها.\\n\\nهل تريد المتابعة؟',
+    'سيتم الآن دمج أي بيانات في الأوراق المكررة، إضافة الأعمدة الناقصة دون مسح بياناتك، حذف الأوراق المكررة والفارغة فقط، وترتيب التبويبات الـ 9 الرسمية (شاملة أمان الأدمن) وحفظها.\\n\\nهل تريد المتابعة؟',
     ui.ButtonSet.YES_NO
   );
   if (confirm !== ui.Button.YES) return;
@@ -3156,7 +2981,7 @@ function rtgQuickOrganizeFromMenu() {
   var res = rtgOrganizeAndSyncSheets();
   var lines = [
     '✅ تم تنظيم الصفحات ومواءمتها وحفظها بنجاح!',
-    '• الأوراق الرسمية الجاهزة: ' + (res.officialCount || 8),
+    '• الأوراق الرسمية الجاهزة: ' + (res.officialCount || 9),
     '• أوراق جديدة أُنشئت: ' + (res.createdSheets.length > 0 ? res.createdSheets.join('، ') : 'لا يوجد'),
     '• أعمدة ناقصة تمت إضافتها: ' + res.upgradedColumns,
     '• صفوف مدمجة من أوراق بديلة: ' + res.mergedRows,
@@ -3534,6 +3359,16 @@ function rtgOrganizeAndSyncSheets(ssOpt) {
           ['adminUsername', 'admin']
         ],
         mergeType: 'settings'
+      },
+      {
+        name: 'أمان الأدمن',
+        aliases: ['أمان الأدمن', 'امان الادمن', 'الأمان', 'Admin Security', 'Admin Auth'],
+        headers: ADMIN_SECURITY_HEADERS,
+        defaultRows: [
+          ['adm-1', 'admin', 'mahmed2005', 'نشط', formatCategoryTimestamp(new Date()), 'بيانات الدخول المبدئية (قابلة للتعديل من صفحة أمان الأدمن بالموقع أو من هنا مباشرة)']
+        ],
+        mergeType: 'simple',
+        keyCols: [0, 1]
       }
     ];
 
@@ -3751,81 +3586,89 @@ export class AppsScriptService {
   }
 
   /**
-   * Detect when the app is running on a static host (e.g. GitHub Pages) with no /api/* Express server
-   */
-  private static isStaticMissingBackendResponse(res: Response): boolean {
-    if (res.status === 404 || res.status === 405) return true;
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    return Boolean(ct && !ct.includes('application/json'));
-  }
-
-  /**
-   * Helper to send JSON payload via server proxy, falling back cleanly to direct Apps Script on static hosts (GitHub Pages)
+   * Helper to send JSON payload via server proxy with idempotency & Bearer admin headers
    */
   private static async sendPost(webAppUrl: string, body: any): Promise<any> {
     const targetUrl = webAppUrl && webAppUrl.trim() ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
     const action = String(body?.action || '').trim();
     const idempotencyKey = body?.idempotencyKey || generateIdempotencyKey(action || 'post');
-    const adminToken = getAdminToken();
-    const enrichedBody = {
-      ...body,
-      idempotencyKey,
-      ...(adminToken && !body?.adminToken ? { adminToken } : {}),
-    };
+    const enrichedBody = { ...body, idempotencyKey };
 
     const isPublicAction = action === 'submit_order' || action === 'submit_pubg_sell' || action === 'submit_pubg_account';
-    const hasAdminToken = Boolean(adminToken);
-    const proxyEndpoint = isPublicAction && !hasAdminToken
+    const isAuthBridgeAction = action === 'verify_admin_login' || action === 'save_admin_credentials' || action === 'update_admin_credentials';
+    const token = getAdminToken();
+    const isGasStaticAdmin = Boolean(token) && String(token).startsWith('gas_session_');
+    const hasExpressToken = Boolean(token) && !isGasStaticAdmin;
+    const proxyEndpoint = isPublicAction && !hasExpressToken
       ? '/api/public/apps-script-order'
       : '/api/apps-script-proxy';
 
-    const directPostToGas = async () => {
-      const res = await fetch(targetUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(enrichedBody),
-      });
-      const text = await res.text();
+    let shouldFallbackDirect = isPublicAction || isGasStaticAdmin;
+
+    // On Express-backed deployments, route admin actions via Express proxy; on static hosts (GitHub Pages), fall back cleanly
+    if (proxyEndpoint !== '/api/apps-script-proxy' || hasExpressToken) {
       try {
-        return JSON.parse(text);
-      } catch {
-        return res.ok
-          ? { status: 'success' }
-          : { status: 'error', message: 'استجابة غير متوقعة من Google Apps Script' };
-      }
-    };
+        const proxyRes = await fetch(proxyEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(proxyEndpoint === '/api/apps-script-proxy' ? getAdminAuthHeaders() : {}),
+          },
+          body: JSON.stringify({ url: targetUrl, payload: enrichedBody, idempotencyKey }),
+        });
 
-    try {
-      const proxyRes = await fetch(proxyEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(proxyEndpoint === '/api/apps-script-proxy' ? getAdminAuthHeaders() : {}),
-        },
-        body: JSON.stringify({ url: targetUrl, payload: enrichedBody, idempotencyKey }),
-      });
-
-      if (this.isStaticMissingBackendResponse(proxyRes)) {
-        return await directPostToGas();
+        const contentType = proxyRes.headers.get('content-type') || '';
+        const proxyData = contentType.includes('application/json') ? await proxyRes.json().catch(() => null) : null;
+        if (proxyRes.ok && proxyData) {
+          return proxyData;
+        }
+        // If static hosting returned 404 or non-JSON HTML, allow direct Apps Script request for auth/public/static-admin actions
+        if ((proxyRes.status === 404 || proxyRes.status === 405 || !proxyData) && (isPublicAction || isAuthBridgeAction || isGasStaticAdmin)) {
+          shouldFallbackDirect = true;
+        } else if (!proxyRes.ok) {
+          return {
+            status: 'error',
+            message: proxyData?.message || `فشل الطلب (${proxyRes.status})`,
+          };
+        }
+      } catch (proxyErr: any) {
+        if (isPublicAction || isAuthBridgeAction || isGasStaticAdmin) {
+          shouldFallbackDirect = true;
+        } else {
+          return { status: 'error', message: proxyErr?.message || 'تعذر الاتصال بالخادم لتنفيذ العملية' };
+        }
       }
+    } else if (isAuthBridgeAction || isGasStaticAdmin) {
+      shouldFallbackDirect = true;
+    }
 
-      const proxyData = await proxyRes.json().catch(() => ({}));
-      if (!proxyRes.ok) {
-        return {
-          status: 'error',
-          message: proxyData?.message || `فشل الطلب (${proxyRes.status})`,
-        };
-      }
-      return proxyData;
-    } catch (proxyErr: any) {
+    if (shouldFallbackDirect) {
       try {
-        return await directPostToGas();
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(enrichedBody),
+        });
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          const trimmed = text.trim();
+          if (trimmed.startsWith('<')) {
+            return {
+              status: 'error',
+              message: 'أرجع Google Apps Script صفحة HTML بدلاً من JSON — تأكد من نشر الكود المحدث كـ New version مع صلاحية Anyone.',
+            };
+          }
+          return res.ok ? { status: 'success' } : { status: 'error', message: `فشل الطلب المباشر (${res.status})` };
+        }
       } catch (err: any) {
-        console.warn('Direct Apps Script post fallback error:', err);
-        return { status: 'error', message: proxyErr?.message || err?.message || 'تعذر الاتصال بالخادم لتنفيذ العملية' };
+        return { status: 'error', message: err?.message || 'تعذر الاتصال بـ Google Apps Script مباشرة' };
       }
     }
+
+    return { status: 'error', message: 'غير مصرح أو تعذر تنفيذ العملية عبر الخادم' };
   }
 
   /**
@@ -3951,15 +3794,9 @@ export class AppsScriptService {
         lastError = proxyErr;
       }
 
-      // 2. Try standard GET fetch (passing adminToken when logged in on static host)
+      // 2. Try standard GET fetch
       try {
-        const token = getAdminToken();
-        const extraAuth = isAdmin && token
-          ? `&includeOrders=1&adminToken=${encodeURIComponent(token)}`
-          : '';
-        const fullUrl = testUrl.includes('?')
-          ? `${testUrl}&action=get_all${extraAuth}`
-          : `${testUrl}?action=get_all${extraAuth}`;
+        const fullUrl = testUrl.includes('?') ? `${testUrl}&action=get_all` : `${testUrl}?action=get_all`;
         const res = await fetch(fullUrl, {
           method: 'GET',
           headers: { Accept: 'application/json' },
@@ -4302,46 +4139,18 @@ export class AppsScriptService {
   }
 
   /**
-   * Fetch unified Orders from Google Sheets (Express proxy first, direct Apps Script fallback for static hosts)
+   * Fetch unified Orders from Google Sheets (Admin-only via proxy)
    */
   public static async fetchOrders(webAppUrl?: string): Promise<Order[]> {
     const inputUrl = (webAppUrl && webAppUrl.trim()) ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
     if (!inputUrl) return [];
-    const token = getAdminToken();
     const fullUrl = inputUrl.includes('?') ? `${inputUrl}&action=get_orders` : `${inputUrl}?action=get_orders`;
-
-    try {
-      const res = await fetch(`/api/apps-script-proxy?url=${encodeURIComponent(fullUrl)}`, {
-        headers: getAdminAuthHeaders(),
-      });
-      if (!this.isStaticMissingBackendResponse(res)) {
-        if (!res.ok) return [];
-        const data = await res.json();
-        return Array.isArray(data?.orders) ? data.orders : [];
-      }
-    } catch {}
-
-    // Direct Apps Script fallback for static hosting (GitHub Pages)
-    try {
-      const authParam = token ? `&adminToken=${encodeURIComponent(token)}` : '';
-      const directUrl = `${fullUrl}${authParam}`;
-      const res = await fetch(directUrl, { method: 'GET', headers: { Accept: 'application/json' } });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data?.orders)) return data.orders;
-      }
-    } catch {}
-
-    try {
-      const jsonpData = await this.loadViaJsonp(
-        token ? `${inputUrl}${inputUrl.includes('?') ? '&' : '?'}adminToken=${encodeURIComponent(token)}` : inputUrl,
-        8000,
-        'get_orders'
-      );
-      if (Array.isArray(jsonpData?.orders)) return jsonpData.orders;
-    } catch {}
-
-    return [];
+    const res = await fetch(`/api/apps-script-proxy?url=${encodeURIComponent(fullUrl)}`, {
+      headers: getAdminAuthHeaders(),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.orders) ? data.orders : [];
   }
 
   /**
@@ -4429,124 +4238,72 @@ export class AppsScriptService {
   }
 
   /**
-   * Query Admin Auth Status directly from Google Apps Script (used when running on static hosts like GitHub Pages)
-   */
-  public static async getAdminAuthStatus(
-    webAppUrl?: string
-  ): Promise<{ configured: boolean; usernameHint: string; legacyUnsupported?: boolean } | null> {
-    const targetUrl = (webAppUrl && webAppUrl.trim()) ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
-    if (!targetUrl) return null;
-
-    const fullUrl = targetUrl.includes('?')
-      ? `${targetUrl}&action=admin_auth_status`
-      : `${targetUrl}?action=admin_auth_status`;
-
-    try {
-      const res = await fetch(fullUrl, { method: 'GET', headers: { Accept: 'application/json' } });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.status === 'success') {
-          return {
-            configured: Boolean(data.configured),
-            usernameHint: data.usernameHint || 'admin',
-          };
-        }
-        if (String(data?.message || '').includes('إجراء غير معروف') || String(data?.message || '').includes('Unknown action')) {
-          return { configured: false, usernameHint: 'admin', legacyUnsupported: true };
-        }
-      }
-    } catch {}
-
-    try {
-      const data = await this.loadViaJsonp(targetUrl, 7000, 'admin_auth_status');
-      if (data?.status === 'success') {
-        return {
-          configured: Boolean(data.configured),
-          usernameHint: data.usernameHint || 'admin',
-        };
-      }
-      if (String(data?.message || '').includes('إجراء غير معروف') || String(data?.message || '').includes('Unknown action')) {
-        return { configured: false, usernameHint: 'admin', legacyUnsupported: true };
-      }
-    } catch {}
-
-    return null;
-  }
-
-  /**
-   * Claim initial Admin credentials on Google Apps Script (static hosts / synced setup)
-   */
-  public static async claimAdminCredentials(
-    webAppUrl: string,
-    username: string,
-    password: string
-  ): Promise<{ success: boolean; token?: string; username?: string; message?: string; legacyUnsupported?: boolean }> {
-    const targetUrl = (webAppUrl && webAppUrl.trim()) ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
-    const res = await this.sendPost(targetUrl, {
-      action: 'claim_admin_credentials',
-      username: username.trim() || 'admin',
-      password,
-    });
-    const msg = String(res?.message || '');
-    if (msg.includes('إجراء غير معروف') || msg.includes('Unknown action')) {
-      return { success: false, legacyUnsupported: true, message: 'إصدار Google Apps Script المنشور حالياً قديم ولا يدعم المصادقة المباشرة بعد. يرجى تحديث السكريبت.' };
-    }
-    if (res?.status === 'success' && res?.token) {
-      return { success: true, token: res.token, username: res.username || username, message: res.message };
-    }
-    return { success: false, message: msg || 'تعذر حفظ بيانات الأدمن في Google Sheets' };
-  }
-
-  /**
-   * Verify Admin Login directly via Google Apps Script (supports static GitHub Pages deploy)
+   * Verify admin username & password directly against Google Sheets ("أمان الأدمن")
    */
   public static async verifyAdminLogin(
     webAppUrl: string,
     username: string,
     password: string
-  ): Promise<{ success: boolean; token?: string; username?: string; needsSetup?: boolean; message?: string; legacyUnsupported?: boolean }> {
+  ): Promise<{ success: boolean; username?: string; message?: string }> {
     const targetUrl = (webAppUrl && webAppUrl.trim()) ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
+    if (!targetUrl) {
+      return { success: false, message: 'لم يتم إعداد رابط Google Apps Script' };
+    }
+
     const res = await this.sendPost(targetUrl, {
       action: 'verify_admin_login',
-      username: username.trim() || 'admin',
+      username: username.trim(),
       password,
     });
-    const msg = String(res?.message || '');
-    if (msg.includes('إجراء غير معروف') || msg.includes('Unknown action')) {
-      return { success: false, legacyUnsupported: true, message: 'إصدار Google Apps Script المنشور حالياً قديم، يرجى نسخ السكريبت المحدّث ونشره كـ New version.' };
+
+    if (res?.status === 'success' && res?.verified === true) {
+      return {
+        success: true,
+        username: res.username || username.trim(),
+        message: res.message,
+      };
     }
-    if (res?.status === 'success' && res?.token) {
-      return { success: true, token: res.token, username: res.username || username };
-    }
-    return { success: false, needsSetup: Boolean(res?.needsSetup), message: msg || 'اسم المستخدم أو كلمة المرور غير صحيحة!' };
+
+    return {
+      success: false,
+      message: res?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة!',
+    };
   }
 
   /**
-   * Save & encrypt Admin credentials in Google Sheets (supports both Express proxy and static GitHub Pages)
+   * Save / sync Admin credentials two-way with Google Sheets ("أمان الأدمن")
    */
   public static async saveAdminCredentials(
     webAppUrl: string,
     username: string,
-    options?: { currentPassword?: string; newPassword?: string }
-  ): Promise<{ success: boolean; token?: string; username?: string; message?: string }> {
-    const targetUrl = (webAppUrl && webAppUrl.trim()) ? webAppUrl.trim() : DEFAULT_APPS_SCRIPT_URL;
-    if (!targetUrl) return { success: false, message: 'لم يتم ضبط رابط Google Apps Script' };
+    password?: string,
+    currentPassword?: string,
+    trustedServerSync: boolean = false
+  ): Promise<{ success: boolean; username?: string; message: string }> {
+    if (!webAppUrl || !webAppUrl.trim()) {
+      return { success: false, message: 'رابط Google Apps Script غير مضبوط' };
+    }
 
-    const res = await this.sendPost(targetUrl, {
+    const res = await this.sendPost(webAppUrl, {
       action: 'save_admin_credentials',
-      username: username.trim() || 'admin',
-      ...(options?.currentPassword ? { currentPassword: options.currentPassword } : {}),
-      ...(options?.newPassword ? { newPassword: options.newPassword } : {}),
+      username: username.trim(),
+      newUsername: username.trim(),
+      ...(password !== undefined ? { password, newPassword: password } : {}),
+      ...(currentPassword !== undefined ? { currentPassword } : {}),
+      ...(trustedServerSync ? { trustedServerSync: true } : {}),
     });
 
-    if (res?.status === 'error') {
-      return { success: false, message: res.message || 'تعذر حفظ بيانات الدخول في Google Sheets' };
+    if (res?.status === 'success') {
+      return {
+        success: true,
+        username: res.username || username.trim(),
+        message: res.message || 'تم حفظ بيانات أمان الأدمن في Google Sheets بنجاح!',
+      };
     }
+
     return {
-      success: true,
-      token: res?.token,
-      username: res?.username || username,
-      message: res?.message || 'تم تحديث بيانات الأدمن في Google Sheets بنجاح!',
+      success: false,
+      message: res?.message || 'تعذر حفظ بيانات أمان الأدمن في Google Sheets',
     };
   }
 

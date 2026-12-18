@@ -250,6 +250,23 @@ function saveDatabase(database: StoreDatabase) {
 
 let db = loadDatabase();
 
+function ensureDefaultAdminAuthSeeded() {
+  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+  if (envPass || db.adminAuth?.passwordHash) return;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = hashPasswordScrypt('mahmed2005', salt);
+  db.adminAuth = {
+    username: 'admin',
+    passwordHash,
+    salt,
+    updatedAt: new Date().toISOString(),
+  };
+  db.settings = sanitizePublicSettings({ ...db.settings, adminUsername: 'admin' });
+  saveDatabase(db);
+}
+
+ensureDefaultAdminAuthSeeded();
+
 // Background Google Apps Script synchronizer (Server-Side)
 async function syncFromAppsScript() {
   const targetUrl = db.appsScriptUrl || (db.settings && db.settings.appsScriptUrl) || DEFAULT_APPS_SCRIPT_FALLBACK;
@@ -305,11 +322,17 @@ async function syncFromAppsScript() {
         if (Array.isArray(data.deliveryRates) && data.deliveryRates.length > 0) {
           db.deliveryRates = data.deliveryRates;
         }
-        if (Array.isArray(data.categories) && data.categories.length > 0) {
-          db.categories = data.categories;
-        }
         if (Array.isArray(data.categoryItems)) {
           db.categoryItems = data.categoryItems;
+          const activeCatNames = ['الكل'];
+          for (const item of data.categoryItems) {
+            if (item?.status === 'نشط' && item?.name && !activeCatNames.includes(item.name)) {
+              activeCatNames.push(item.name);
+            }
+          }
+          db.categories = activeCatNames;
+        } else if (Array.isArray(data.categories)) {
+          db.categories = data.categories;
         }
         if (Array.isArray(data.similarCategoryGroups)) {
           db.similarCategoryGroups = data.similarCategoryGroups;
@@ -325,6 +348,13 @@ async function syncFromAppsScript() {
             } catch {}
           } else if (data.settings.homepage && typeof data.settings.homepage === 'object') {
             mergedHomepage = { ...mergedHomepage, ...data.settings.homepage };
+          }
+          if (Array.isArray(db.categories) && Array.isArray(mergedHomepage.displayedCategories) && mergedHomepage.displayedCategories.length > 0) {
+            const activeSet = new Set(db.categories);
+            mergedHomepage = {
+              ...mergedHomepage,
+              displayedCategories: mergedHomepage.displayedCategories.filter((c: string) => activeSet.has(c)),
+            };
           }
           db.settings = sanitizePublicSettings({
             ...db.settings,
@@ -417,7 +447,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/auth/login', (req, res) => {
+  app.post('/api/admin/auth/login', async (req, res) => {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
 
@@ -442,25 +472,62 @@ async function startServer() {
       });
     }
 
-    if (!db.adminAuth?.passwordHash) {
-      return res.status(409).json({
-        status: 'error',
-        needsSetup: true,
-        message: 'لم يتم تعيين كلمة مرور الأدمن بعد، يرجى إعدادها أولاً.',
-      });
+    ensureDefaultAdminAuthSeeded();
+
+    if (db.adminAuth?.passwordHash) {
+      const validUser = db.adminAuth.username.toLowerCase() === username.toLowerCase();
+      const validPass = verifyPasswordScrypt(password, db.adminAuth.salt, db.adminAuth.passwordHash);
+      if (validUser && validPass) {
+        const token = createSignedAdminToken(db.adminAuth.username);
+        return res.json({ status: 'success', token, username: db.adminAuth.username });
+      }
     }
 
-    const validUser = safeCompareStrings(username, db.adminAuth.username);
-    const validPass = verifyPasswordScrypt(password, db.adminAuth.salt, db.adminAuth.passwordHash);
-    if (!validUser || !validPass) {
-      return res.status(401).json({
-        status: 'error',
-        message: 'اسم المستخدم أو كلمة المرور غير صحيحة!',
-      });
+    // Two-way sync fallback: check Google Sheets ("أمان الأدمن") in case credentials were updated in the sheet or from a static host
+    const targetUrl = (db.appsScriptUrl || db.settings?.appsScriptUrl || DEFAULT_APPS_SCRIPT_FALLBACK).trim();
+    if (targetUrl && isSafeAppsScriptUrl(targetUrl)) {
+      try {
+        const scriptSecret = (process.env.APPS_SCRIPT_SECRET || '').trim();
+        const verifyRes = await fetch(targetUrl, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'verify_admin_login',
+            username,
+            password,
+            ...(scriptSecret ? { scriptSecret } : {}),
+          }),
+        });
+        const verifyText = await verifyRes.text();
+        let verifyJson: any = null;
+        try {
+          verifyJson = JSON.parse(verifyText);
+        } catch {}
+
+        if (verifyJson?.status === 'success' && verifyJson?.verified === true) {
+          const verifiedUser = String(verifyJson.username || username).trim() || 'admin';
+          const newSalt = crypto.randomBytes(16).toString('hex');
+          db.adminAuth = {
+            username: verifiedUser,
+            passwordHash: hashPasswordScrypt(password, newSalt),
+            salt: newSalt,
+            updatedAt: new Date().toISOString(),
+          };
+          db.settings = sanitizePublicSettings({ ...db.settings, adminUsername: verifiedUser });
+          saveDatabase(db);
+          const token = createSignedAdminToken(verifiedUser);
+          return res.json({ status: 'success', token, username: verifiedUser });
+        }
+      } catch (verifyErr) {
+        console.warn('[Admin Login] Apps Script fallback verify warning:', verifyErr);
+      }
     }
 
-    const token = createSignedAdminToken(db.adminAuth.username);
-    return res.json({ status: 'success', token, username: db.adminAuth.username });
+    return res.status(401).json({
+      status: 'error',
+      message: 'اسم المستخدم أو كلمة المرور غير صحيحة!',
+    });
   });
 
   app.get('/api/admin/auth/verify', requireAdmin, (req: AuthedRequest, res) => {
